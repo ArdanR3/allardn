@@ -1,0 +1,32 @@
+{
+  "name": "allardn",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm --workspace=@allardn/shared run build",
+    "build:api": "npm --workspace=@allardn/api run build",
+    "build:web": "npm --workspace=@allardn/web run build",
+    "build": "npm run build:shared && npm run build:api && npm run build:web",
+    "typecheck": "npm run build:shared && npm --workspace=@allardn/api run typecheck && npm --workspace=@allardn/web run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "dev": "node scripts/dev.mjs",
+    "dev:api": "npm --workspace=@allardn/api run dev",
+    "dev:web": "npm --workspace=@allardn/web run dev",
+    "docker:up": "docker compose up --build -d",
+    "docker:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.2.4"
+  }
+}

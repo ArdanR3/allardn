@@ -1,0 +1,50 @@
+import "dotenv/config";
+import { buildApp } from "./app.js";
+import { loadApiConfig } from "./config.js";
+import { YtDlpMediaEngine } from "./media/ytDlpRunner.js";
+import { JobQueueManager } from "./queue/jobQueue.js";
+
+async function main(): Promise<void> {
+  const config = loadApiConfig();
+
+  const engine = new YtDlpMediaEngine({
+    ytDlpBin: config.ytDlpBin,
+    ffmpegBin: config.ffmpegBin,
+    cookiesFilePath: config.cookiesFilePath,
+  });
+
+  const queue = new JobQueueManager({
+    engine,
+    downloadsDir: config.downloadsDir,
+    dataDir: config.dataDir,
+    maxConcurrentJobs: config.maxConcurrentJobs,
+    maxDurationSeconds: config.maxDurationSeconds,
+    fileTtlMinutes: config.fileTtlMinutes,
+    jobTimeoutSeconds: config.jobTimeoutSeconds,
+  });
+
+  await queue.init();
+  queue.startCleanupTimer();
+
+  const app = await buildApp({ config, engine, queue, logger: true });
+
+  const shutdown = async (signal: string) => {
+    app.log.info(`Received ${signal}, shutting down AllArdn API...`);
+    await queue.shutdown();
+    await app.close();
+    process.exit(0);
+  };
+
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+  await app.listen({ host: config.host, port: config.port });
+  app.log.info(
+    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir})`
+  );
+}
+
+main().catch((err) => {
+  console.error("Failed to start AllArdn API:", err);
+  process.exit(1);
+});

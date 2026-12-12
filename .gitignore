@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+.next/
+out/
+*.tsbuildinfo
+
+# Local media & runtime data
+downloads/
+data/
+cookies.txt
+*.mp4
+*.mp3
+*.webm
+*.m4a
+*.part
+*.ytdl
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Tests & logs
+coverage/
+test-results/
+playwright-report/
+*.log
+*.tmp
+
+# OS & editor
+.DS_Store
+Thumbs.db
