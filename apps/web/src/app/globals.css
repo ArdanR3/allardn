@@ -1,26 +1,29 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f4f3ef;
-  --bg-surface: #ffffff;
-  --bg-well: #eceae3;
-  --border-hairline: #dfddd6;
-  --border-strong: #c8c5bc;
-  --ink-primary: #141413;
-  --ink-secondary: #52514c;
-  --ink-muted: #6b6963;
-  --accent-signal: #d9480f;
-  --accent-signal-hover: #b83b0b;
-  --accent-signal-soft: #fff1eb;
-  --status-ok-fg: #157347;
-  --status-ok-bg: #eaf7f0;
-  --status-ok-border: #bfe3cf;
-  --status-warn-fg: #9a5b00;
-  --status-warn-bg: #fef5e4;
-  --status-warn-border: #f2d399;
-  --status-err-fg: #b42318;
-  --status-err-bg: #feeceb;
-  --status-err-border: #f5c2be;
+  --bg-void: #09080b;
+  --bg-surface: #121015;
+  --bg-well: #1b1820;
+  --bg-panel-accent: #d00934;
+  --border-hairline: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --ink-primary: #ffffff;
+  --ink-secondary: #c4bfc7;
+  --ink-muted: #938d98;
+  --ink-dark: #0d0809;
+  --accent-crimson: #d00934;
+  --accent-crimson-hover: #e21743;
+  --accent-rose: #ff6b8a;
+  --accent-blush: #fad9da;
+  --status-ok-fg: #4ade80;
+  --status-ok-bg: rgba(34, 197, 94, 0.14);
+  --status-ok-border: rgba(74, 222, 128, 0.36);
+  --status-warn-fg: #fbbf24;
+  --status-warn-bg: rgba(245, 158, 11, 0.14);
+  --status-warn-border: rgba(251, 191, 36, 0.36);
+  --status-err-fg: #fca5a5;
+  --status-err-bg: rgba(239, 68, 68, 0.16);
+  --status-err-border: rgba(248, 113, 113, 0.42);
 }
 
 @theme inline {
@@ -33,11 +36,15 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 html,
 body {
   margin: 0;
   padding: 0;
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-void);
   color: var(--ink-primary);
   font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
   overflow-x: clip;
@@ -45,7 +52,7 @@ body {
 
 .font-display {
   font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.035em;
 }
 
 .font-mono-tech {
@@ -53,12 +60,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.writing-vertical-rl {
+  writing-mode: vertical-rl;
+}
+
 :focus-visible {
-  outline: 2px solid var(--accent-signal);
+  outline: 2px solid var(--accent-rose);
   outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   *,
   *::before,
   *::after {

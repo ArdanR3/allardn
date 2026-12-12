@@ -1,4 +1,4 @@
-import type { JobPhase, JobStatus, MediaFormat } from "@allardn/shared";
+import type { JobPhase, JobStatus, MediaFormat, MediaKind } from "@allardn/shared";
 
 export function formatDuration(seconds: number | null | undefined): string {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
@@ -14,6 +14,17 @@ export function formatDuration(seconds: number | null | undefined): string {
     return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
   }
   return `${pad(mins)}:${pad(secs)}`;
+}
+
+export function formatBroadcastDuration(seconds: number | null | undefined): string {
+  const formatted = formatDuration(seconds);
+  if (formatted === "--:--") return "00:00 / --:--";
+  return `00:00 / ${formatted}`;
+}
+
+export function formatClockTimecode(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `TC ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
@@ -32,11 +43,19 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${value.toFixed(decimals)} ${units[unitIdx]}`;
 }
 
-export function getFormatDisplay(format: MediaFormat): {
-  container: "MP4" | "MP3";
+export function getFormatDisplay(
+  format: MediaFormat,
+  options?: { fileName?: string | null; mediaKind?: MediaKind; photoCount?: number | null }
+): {
+  container: "MP4" | "MP3" | "IMG" | "ZIP";
   quality: string;
   shortLabel: string;
 } {
+  const isZip =
+    Boolean(options?.fileName?.toLowerCase().endsWith(".zip")) ||
+    (format.startsWith("photo_") &&
+      (options?.mediaKind === "carousel" || (options?.photoCount ?? 0) > 1));
+
   switch (format) {
     case "mp4_best":
       return { container: "MP4", quality: "Terbaik", shortLabel: "MP4 Terbaik" };
@@ -52,20 +71,59 @@ export function getFormatDisplay(format: MediaFormat): {
       return { container: "MP3", quality: "192 kbps", shortLabel: "MP3 192k" };
     case "mp3_128":
       return { container: "MP3", quality: "128 kbps", shortLabel: "MP3 128k" };
+    case "photo_original":
+      return {
+        container: isZip ? "ZIP" : "IMG",
+        quality: "Asli",
+        shortLabel: isZip ? "ZIP Asli" : "IMG Asli",
+      };
+    case "photo_jpg":
+      return {
+        container: isZip ? "ZIP" : "IMG",
+        quality: "JPG",
+        shortLabel: isZip ? "ZIP JPG" : "IMG JPG",
+      };
+    case "photo_png":
+      return {
+        container: isZip ? "ZIP" : "IMG",
+        quality: "PNG",
+        shortLabel: isZip ? "ZIP PNG" : "IMG PNG",
+      };
   }
+}
+
+export function getMediaKindBadge(
+  mediaKind: MediaKind,
+  photoCount?: number | null
+): string {
+  if (mediaKind === "carousel") {
+    const count = photoCount && photoCount > 1 ? photoCount : 2;
+    return `CAROUSEL · ${count} FOTO`;
+  }
+  if (mediaKind === "photo") {
+    return "FOTO";
+  }
+  return "VIDEO";
 }
 
 export type StatusTone = "neutral" | "active" | "success" | "warning" | "danger";
 
 export function getStatusDisplay(
   status: JobStatus,
-  phase: JobPhase | null
+  phase: JobPhase | null,
+  format?: MediaFormat
 ): { label: string; phaseLabel: string; tone: StatusTone } {
+  const isPhoto = format?.startsWith("photo_") ?? false;
+
   switch (status) {
     case "queued":
       return { label: "Antre", phaseLabel: "Menunggu slot antrean", tone: "warning" };
     case "downloading":
-      return { label: "Mengunduh", phaseLabel: "Mengunduh aliran media", tone: "active" };
+      return {
+        label: "Mengunduh",
+        phaseLabel: isPhoto ? "Mengambil foto resolusi penuh" : "Mengunduh aliran media",
+        tone: "active",
+      };
     case "merging":
       return {
         label: "Menggabungkan",
@@ -74,8 +132,10 @@ export function getStatusDisplay(
       };
     case "converting":
       return {
-        label: "Konversi MP3",
-        phaseLabel: "Ekstraksi & konversi audio MP3",
+        label: isPhoto ? "Mengemas Foto" : "Konversi MP3",
+        phaseLabel: isPhoto
+          ? "Konversi format & pengemasan IMG/ZIP"
+          : "Ekstraksi & konversi audio MP3",
         tone: "active",
       };
     case "completed":
@@ -100,11 +160,15 @@ export function humanizeInspectError(rawMessage: string): {
 } {
   const lower = rawMessage.toLowerCase();
 
-  if (lower.includes("enoent") || lower.includes("gagal menjalankan yt-dlp")) {
+  if (
+    lower.includes("enoent") ||
+    lower.includes("gagal menjalankan yt-dlp") ||
+    lower.includes("gagal menjalankan gallery-dl")
+  ) {
     return {
-      title: "Engine yt-dlp belum ditemukan di perangkat lokal",
+      title: "Engine lokal (yt-dlp / gallery-dl) belum ditemukan",
       detail: rawMessage,
-      hint: "Pasang yt-dlp dan FFmpeg di PATH lokal, atau jalankan lewat Docker Compose pada Checkpoint 3.",
+      hint: "Pasang yt-dlp, gallery-dl, dan FFmpeg di PATH lokal, atau jalankan seluruh stack lewat Docker Compose.",
     };
   }
 
@@ -119,7 +183,7 @@ export function humanizeInspectError(rawMessage: string): {
     return {
       title: "Konten memerlukan autentikasi atau dibatasi",
       detail: rawMessage,
-      hint: "Video privat, khusus dewasa, atau terbatas login memerlukan file cookies.txt yang dikonfigurasi lewat env COOKIES_FILE_PATH.",
+      hint: "Postingan privat, khusus dewasa, atau terbatas login memerlukan file cookies.txt melalui env COOKIES_FILE_PATH.",
     };
   }
 
@@ -127,7 +191,7 @@ export function humanizeInspectError(rawMessage: string): {
     return {
       title: "Permintaan inspeksi melewati batas waktu",
       detail: rawMessage,
-      hint: "Periksa koneksi internet Anda atau coba tekan Periksa Media kembali.",
+      hint: "Periksa koneksi internet Anda lalu tekan Periksa Media kembali.",
     };
   }
 

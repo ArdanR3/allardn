@@ -3,13 +3,14 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  isAudioFormat,
+  isPhotoFormat,
   isTerminalJobStatus,
   validateMediaUrl,
   type DownloadJob,
   type JobProgressEvent,
   type MediaFormat,
 } from "@allardn/shared";
-import { isAudioFormat } from "../media/ytDlpArgs.js";
 import type { DownloadExecutionHandle, MediaEngine } from "../media/ytDlpRunner.js";
 import { HistoryStore } from "./historyStore.js";
 import { resolveSafeDownloadPath, sanitizeDownloadFilename } from "./pathSafety.js";
@@ -135,6 +136,8 @@ export class JobQueueManager {
       percent: job.percent,
       speed: job.speed,
       eta: job.eta,
+      mediaKind: job.mediaKind,
+      photoCount: job.photoCount,
       title: job.title,
       fileName: job.fileName,
       fileSizeBytes: job.fileSizeBytes,
@@ -268,18 +271,31 @@ export class JobQueueManager {
         return { ok: false, status: 404, error: "File unduhan tidak ditemukan." };
       }
 
-      const ext = isAudioFormat(job.format) ? ".mp3" : ".mp4";
+      const actualExt = path.extname(job.fileName).toLowerCase();
+      const ext = actualExt || (isAudioFormat(job.format) ? ".mp3" : isPhotoFormat(job.format) ? ".jpg" : ".mp4");
       const baseTitle = job.title ? sanitizeDownloadFilename(job.title) : job.id;
       const cleanName = baseTitle.toLowerCase().endsWith(ext)
         ? baseTitle
         : sanitizeDownloadFilename(`${baseTitle}${ext}`);
+
+      const mimeByExt: Record<string, string> = {
+        ".mp4": "video/mp4",
+        ".mp3": "audio/mpeg",
+        ".zip": "application/zip",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".avif": "image/avif",
+      };
 
       return {
         ok: true,
         file: {
           filePath: safePath,
           safeFileName: cleanName,
-          mimeType: isAudioFormat(job.format) ? "audio/mpeg" : "video/mp4",
+          mimeType: mimeByExt[ext] ?? "application/octet-stream",
           sizeBytes: stat.size,
         },
       };
@@ -353,10 +369,21 @@ export class JobQueueManager {
         return;
       }
 
+      job.mediaKind = metadata.mediaKind;
+      job.photoCount = metadata.photoCount ?? null;
       job.title = metadata.title;
       job.uploader = metadata.uploader;
       job.durationSeconds = metadata.durationSeconds;
       job.thumbnail = metadata.thumbnail;
+
+      if (
+        (metadata.mediaKind === "photo" || metadata.mediaKind === "carousel") &&
+        !isPhotoFormat(job.format)
+      ) {
+        throw new Error(
+          "Postingan ini hanya berisi foto. Pilih format Foto (Resolusi Asli, JPG, atau PNG)."
+        );
+      }
 
       if (
         metadata.durationSeconds !== null &&
@@ -374,6 +401,7 @@ export class JobQueueManager {
         jobId: job.id,
         url: job.url,
         format: job.format,
+        mediaKind: metadata.mediaKind,
         downloadsDir: this.downloadsDir,
         timeoutMs: this.jobTimeoutMs,
         onProgress: (progress) => {
@@ -413,6 +441,9 @@ export class JobQueueManager {
       job.eta = "00:00";
       job.fileName = path.basename(result.fileName);
       job.fileSizeBytes = result.fileSizeBytes;
+      if (typeof result.photoCount === "number") {
+        job.photoCount = result.photoCount;
+      }
       job.completedAt = completedAt.toISOString();
       job.expiresAt = expiresAt.toISOString();
 
@@ -448,7 +479,7 @@ export class JobQueueManager {
       await Promise.all(
         targets.map((name) => {
           const safe = resolveSafeDownloadPath(this.downloadsDir, name);
-          return safe ? fs.unlink(safe).catch(() => undefined) : Promise.resolve();
+          return safe ? fs.rm(safe, { recursive: true, force: true }).catch(() => undefined) : Promise.resolve();
         })
       );
     } catch {

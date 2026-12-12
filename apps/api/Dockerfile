@@ -22,11 +22,15 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ffmpeg \
     python3 \
+    python3-venv \
     ca-certificates \
     curl \
   && rm -rf /var/lib/apt/lists/* \
   && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-  && chmod a+rx /usr/local/bin/yt-dlp
+  && chmod a+rx /usr/local/bin/yt-dlp \
+  && python3 -m venv /opt/gallery-dl-venv \
+  && /opt/gallery-dl-venv/bin/pip install --no-cache-dir --upgrade gallery-dl \
+  && ln -s /opt/gallery-dl-venv/bin/gallery-dl /usr/local/bin/gallery-dl
 
 RUN groupadd --system appuser \
   && useradd --system --gid appuser --create-home appuser \

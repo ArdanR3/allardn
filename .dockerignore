@@ -1,9 +1,13 @@
+**/node_modules
 node_modules
 npm-debug.log*
 .git
 .gitignore
+**/.next
 .next
+**/dist
 dist
+**/out
 out
 downloads
 data
@@ -16,7 +20,7 @@ cookies.txt
 .env
 .env.*
 !.env.example
-*.tsbuildinfo
+**/*.tsbuildinfo
 *.log
 *.tmp
 .DS_Store

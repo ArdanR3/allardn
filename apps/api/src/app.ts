@@ -40,7 +40,10 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
 
   app.get("/api/health", async (_request, reply) => {
     const binaries = await engine.checkBinaries();
-    const status = binaries.ytDlp.available && binaries.ffmpeg.available ? "ok" : "degraded";
+    const status =
+      binaries.ytDlp.available && binaries.galleryDl.available && binaries.ffmpeg.available
+        ? "ok"
+        : "degraded";
     const payload: HealthResponse = {
       status,
       uptimeSeconds: Math.round((Date.now() - startedAtMs) / 1000),

@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_FORMAT_OPTIONS, type InspectResponse } from "@allardn/shared";
+import {
+  DEFAULT_FORMAT_OPTIONS,
+  DEFAULT_PHOTO_FORMAT_OPTIONS,
+  type InspectResponse,
+} from "@allardn/shared";
 import { buildApp } from "../../apps/api/src/app.js";
 import { loadApiConfig } from "../../apps/api/src/config.js";
 import type { MediaEngine } from "../../apps/api/src/media/ytDlpRunner.js";
@@ -28,18 +32,36 @@ describe("Fastify API endpoints & SSE", () => {
       async checkBinaries() {
         return {
           ytDlp: { available: true, version: "2025.03.31" },
+          galleryDl: { available: true, version: "1.29.3" },
           ffmpeg: { available: true, version: "ffmpeg version 7.1" },
         };
       },
       async inspect(url: string): Promise<InspectResponse> {
+        if (url.includes("/p/carousel")) {
+          return {
+            platform: "instagram",
+            normalizedUrl: url,
+            mediaKind: "carousel",
+            photoCount: 4,
+            title: "Instagram Studio Carousel",
+            uploader: "ardan_ig",
+            durationSeconds: null,
+            thumbnail: "https://cdn.example.com/ig1.jpg",
+            availableFormats: [],
+            availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
+          };
+        }
         return {
           platform: "youtube",
           normalizedUrl: url,
+          mediaKind: "video",
+          photoCount: 1,
           title: "Fastify Test Video",
           uploader: "Ardan",
           durationSeconds: 95,
           thumbnail: "https://i.ytimg.com/vi/test/hqdefault.jpg",
           availableFormats: [...DEFAULT_FORMAT_OPTIONS],
+          availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
         };
       },
       startDownload(params) {
@@ -50,13 +72,16 @@ describe("Fastify API endpoints & SSE", () => {
             eta: "00:05",
             phase: "downloading",
           });
-          const fileName = `${params.jobId}.mp4`;
+          const isCarousel = params.mediaKind === "carousel";
+          const fileName = isCarousel ? `${params.jobId}.zip` : `${params.jobId}.mp4`;
           const filePath = path.join(params.downloadsDir, fileName);
-          await fs.writeFile(filePath, "fake-mp4-binary-payload");
+          const payload = isCarousel ? "PK\x03\x04fake-zip-bytes" : "fake-mp4-binary-payload";
+          await fs.writeFile(filePath, payload);
           return {
             fileName,
             filePath,
-            fileSizeBytes: 23,
+            fileSizeBytes: Buffer.byteLength(payload),
+            photoCount: isCarousel ? 4 : undefined,
           };
         })();
         return { promise, cancel: () => undefined };
@@ -98,6 +123,7 @@ describe("Fastify API endpoints & SSE", () => {
     const health = healthRes.json();
     expect(health.status).toBe("ok");
     expect(health.binaries.ytDlp.available).toBe(true);
+    expect(health.binaries.galleryDl.available).toBe(true);
     expect(health.binaries.ffmpeg.available).toBe(true);
 
     // 2. Inspect valid & invalid URLs
@@ -158,6 +184,30 @@ describe("Fastify API endpoints & SSE", () => {
       url: `/api/jobs/${jobId}`,
     });
     expect(missingRes.statusCode).toBe(404);
+
+    // 6. Carousel photo inspect + ZIP download streaming
+    const carouselInspect = await app.inject({
+      method: "POST",
+      url: "/api/inspect",
+      payload: { url: "https://www.instagram.com/p/carousel123/" },
+    });
+    expect(carouselInspect.statusCode).toBe(200);
+    expect(carouselInspect.json().mediaKind).toBe("carousel");
+    expect(carouselInspect.json().photoCount).toBe(4);
+
+    const zipJobRes = await app.inject({
+      method: "POST",
+      url: "/api/jobs",
+      payload: { url: "https://www.instagram.com/p/carousel123/", format: "photo_jpg" },
+    });
+    expect(zipJobRes.statusCode).toBe(201);
+    const { jobId: zipJobId } = zipJobRes.json() as { jobId: string };
+
+    await app.inject({ method: "GET", url: `/api/jobs/${zipJobId}/events` });
+    const zipFileRes = await app.inject({ method: "GET", url: `/api/jobs/${zipJobId}/file` });
+    expect(zipFileRes.statusCode).toBe(200);
+    expect(zipFileRes.headers["content-type"]).toBe("application/zip");
+    expect(zipFileRes.headers["content-disposition"]).toContain('attachment; filename="Instagram_Studio_Carousel.zip"');
 
     await app.close();
   });

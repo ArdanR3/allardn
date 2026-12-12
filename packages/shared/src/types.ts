@@ -12,6 +12,10 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   facebook: "Facebook",
 };
 
+export const MEDIA_KINDS = ["video", "photo", "carousel"] as const;
+export const MediaKindSchema = z.enum(MEDIA_KINDS);
+export type MediaKind = z.infer<typeof MediaKindSchema>;
+
 export const MEDIA_FORMATS = [
   "mp4_best",
   "mp4_1080",
@@ -20,6 +24,9 @@ export const MEDIA_FORMATS = [
   "mp3_320",
   "mp3_192",
   "mp3_128",
+  "photo_original",
+  "photo_jpg",
+  "photo_png",
 ] as const;
 export const MediaFormatSchema = z.enum(MEDIA_FORMATS);
 export type MediaFormat = z.infer<typeof MediaFormatSchema>;
@@ -43,7 +50,7 @@ export type JobPhase = z.infer<typeof JobPhaseSchema>;
 export const FormatOptionSchema = z.object({
   format: MediaFormatSchema,
   label: z.string(),
-  container: z.enum(["mp4", "mp3"]),
+  container: z.enum(["mp4", "mp3", "img"]),
   qualityLabel: z.string(),
   maxHeight: z.number().int().positive().nullable().optional(),
   bitrateKbps: z.number().int().positive().nullable().optional(),
@@ -58,11 +65,14 @@ export type InspectRequest = z.infer<typeof InspectRequestSchema>;
 export const InspectResponseSchema = z.object({
   platform: PlatformSchema,
   normalizedUrl: z.string().url(),
+  mediaKind: MediaKindSchema,
+  photoCount: z.number().int().nonnegative().optional(),
   title: z.string(),
   uploader: z.string().nullable(),
   durationSeconds: z.number().nonnegative().nullable(),
   thumbnail: z.string().url().nullable(),
   availableFormats: z.array(FormatOptionSchema),
+  availablePhotoFormats: z.array(FormatOptionSchema),
 });
 export type InspectResponse = z.infer<typeof InspectResponseSchema>;
 
@@ -77,6 +87,8 @@ export const DownloadJobSchema = z.object({
   url: z.string().url(),
   platform: PlatformSchema,
   format: MediaFormatSchema,
+  mediaKind: MediaKindSchema.optional(),
+  photoCount: z.number().int().nonnegative().nullable().optional(),
   status: JobStatusSchema,
   phase: JobPhaseSchema.nullable(),
   percent: z.number().min(0).max(100),
@@ -103,6 +115,8 @@ export const JobProgressEventSchema = z.object({
   percent: z.number().min(0).max(100),
   speed: z.string().nullable(),
   eta: z.string().nullable(),
+  mediaKind: MediaKindSchema.optional(),
+  photoCount: z.number().int().nonnegative().nullable().optional(),
   title: z.string().nullable().optional(),
   fileName: z.string().nullable().optional(),
   fileSizeBytes: z.number().int().nonnegative().nullable().optional(),
@@ -122,6 +136,7 @@ export const HealthResponseSchema = z.object({
   uptimeSeconds: z.number().nonnegative(),
   binaries: z.object({
     ytDlp: BinaryHealthSchema,
+    galleryDl: BinaryHealthSchema,
     ffmpeg: BinaryHealthSchema,
   }),
   queue: z.object({
@@ -141,6 +156,24 @@ export const DEFAULT_FORMAT_OPTIONS: readonly FormatOption[] = [
   { format: "mp3_192", label: "MP3 192 kbps", container: "mp3", qualityLabel: "192 kbps", bitrateKbps: 192 },
   { format: "mp3_128", label: "MP3 128 kbps", container: "mp3", qualityLabel: "128 kbps", bitrateKbps: 128 },
 ];
+
+export const DEFAULT_PHOTO_FORMAT_OPTIONS: readonly FormatOption[] = [
+  { format: "photo_original", label: "Resolusi Asli", container: "img", qualityLabel: "Asli" },
+  { format: "photo_jpg", label: "JPG Universal", container: "img", qualityLabel: "JPG" },
+  { format: "photo_png", label: "PNG Lossless", container: "img", qualityLabel: "PNG" },
+];
+
+export function isPhotoFormat(format: MediaFormat): boolean {
+  return format.startsWith("photo_");
+}
+
+export function isAudioFormat(format: MediaFormat): boolean {
+  return format.startsWith("mp3_");
+}
+
+export function isVideoFormat(format: MediaFormat): boolean {
+  return format.startsWith("mp4_");
+}
 
 export function isTerminalJobStatus(status: JobStatus): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";

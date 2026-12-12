@@ -13,7 +13,9 @@ export interface ApiConfig {
   jobTimeoutSeconds: number;
   cookiesFilePath?: string;
   ytDlpBin: string;
+  galleryDlBin: string;
   ffmpegBin: string;
+  maxPhotosPerJob: number;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, min: number, max: number): number {
@@ -48,6 +50,8 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     jobTimeoutSeconds: parsePositiveInt(env.JOB_TIMEOUT_SECONDS, 900, 15, 7200),
     cookiesFilePath,
     ytDlpBin: env.YTDLP_BIN?.trim() || "yt-dlp",
+    galleryDlBin: env.GALLERY_DL_BIN?.trim() || "gallery-dl",
     ffmpegBin: env.FFMPEG_BIN?.trim() || "ffmpeg",
+    maxPhotosPerJob: parsePositiveInt(env.MAX_PHOTOS_PER_JOB, 30, 1, 100),
   };
 }

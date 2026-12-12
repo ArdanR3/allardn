@@ -9,7 +9,9 @@ async function main(): Promise<void> {
 
   const engine = new YtDlpMediaEngine({
     ytDlpBin: config.ytDlpBin,
+    galleryDlBin: config.galleryDlBin,
     ffmpegBin: config.ffmpegBin,
+    maxPhotosPerJob: config.maxPhotosPerJob,
     cookiesFilePath: config.cookiesFilePath,
   });
 

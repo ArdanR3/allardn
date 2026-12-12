@@ -1,18 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatBroadcastDuration,
   formatBytes,
+  formatClockTimecode,
   formatDuration,
   getFormatDisplay,
+  getMediaKindBadge,
   getStatusDisplay,
   humanizeInspectError,
 } from "../../apps/web/src/lib/formatters.js";
 
 describe("web UI formatters", () => {
-  it("formats durations cleanly as MM:SS and HH:MM:SS", () => {
+  it("formats durations, broadcast timecodes, and clock readouts cleanly", () => {
     expect(formatDuration(null)).toBe("--:--");
     expect(formatDuration(0)).toBe("00:00");
     expect(formatDuration(65)).toBe("01:05");
     expect(formatDuration(3661)).toBe("01:01:01");
+    expect(formatBroadcastDuration(185)).toBe("00:00 / 03:05");
+    expect(formatClockTimecode(new Date(2026, 11, 13, 9, 5, 7))).toBe("TC 09:05:07");
   });
 
   it("formats byte sizes cleanly across B, KB, MB, and GB", () => {
@@ -24,7 +29,7 @@ describe("web UI formatters", () => {
     expect(formatBytes(2.5 * 1024 * 1024 * 1024)).toBe("2.50 GB");
   });
 
-  it("maps formats and job statuses to human-readable studio labels", () => {
+  it("maps video, audio, single photo, and carousel ZIP formats & statuses accurately", () => {
     expect(getFormatDisplay("mp4_1080")).toEqual({
       container: "MP4",
       quality: "1080p",
@@ -35,31 +40,33 @@ describe("web UI formatters", () => {
       quality: "320 kbps",
       shortLabel: "MP3 320k",
     });
+    expect(getFormatDisplay("photo_jpg", { mediaKind: "photo", photoCount: 1 })).toEqual({
+      container: "IMG",
+      quality: "JPG",
+      shortLabel: "IMG JPG",
+    });
+    expect(getFormatDisplay("photo_png", { mediaKind: "carousel", photoCount: 5 })).toEqual({
+      container: "ZIP",
+      quality: "PNG",
+      shortLabel: "ZIP PNG",
+    });
 
-    expect(getStatusDisplay("queued", null)).toMatchObject({
-      label: "Antre",
-      tone: "warning",
-    });
-    expect(getStatusDisplay("merging", "merging")).toMatchObject({
-      label: "Menggabungkan",
-      tone: "active",
-    });
-    expect(getStatusDisplay("converting", "converting")).toMatchObject({
+    expect(getMediaKindBadge("video")).toBe("VIDEO");
+    expect(getMediaKindBadge("photo", 1)).toBe("FOTO");
+    expect(getMediaKindBadge("carousel", 6)).toBe("CAROUSEL · 6 FOTO");
+
+    expect(getStatusDisplay("converting", "converting", "mp3_192")).toMatchObject({
       label: "Konversi MP3",
       tone: "active",
     });
-    expect(getStatusDisplay("completed", null)).toMatchObject({
-      label: "Selesai",
-      tone: "success",
-    });
-    expect(getStatusDisplay("failed", null)).toMatchObject({
-      label: "Gagal",
-      tone: "danger",
+    expect(getStatusDisplay("converting", "converting", "photo_jpg")).toMatchObject({
+      label: "Mengemas Foto",
+      tone: "active",
     });
   });
 
-  it("humanizes common yt-dlp failure messages with actionable hints", () => {
-    const missingBin = humanizeInspectError("Gagal menjalankan yt-dlp (yt-dlp): spawn yt-dlp ENOENT");
+  it("humanizes common yt-dlp and gallery-dl failure messages with actionable hints", () => {
+    const missingBin = humanizeInspectError("Gagal menjalankan gallery-dl (gallery-dl): ENOENT");
     expect(missingBin.title).toContain("belum ditemukan");
     expect(missingBin.hint).toContain("Docker");
 

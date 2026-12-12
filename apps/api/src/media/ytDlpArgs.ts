@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { MediaFormat } from "@allardn/shared";
+import { isAudioFormat, isPhotoFormat, type MediaFormat } from "@allardn/shared";
 
 export interface CookiesOptions {
   cookiesFilePath?: string;
@@ -18,7 +18,9 @@ export const PROGRESS_DOWNLOAD_TEMPLATE =
 export const PROGRESS_POSTPROCESS_TEMPLATE =
   "postprocess:ALLARDN_PROGRESS|postprocess|%(progress.status)s|%(progress.postprocessor)s";
 
-const FORMAT_ARGS: Record<MediaFormat, readonly string[]> = {
+type VideoOrAudioFormat = Exclude<MediaFormat, "photo_original" | "photo_jpg" | "photo_png">;
+
+const FORMAT_ARGS: Record<VideoOrAudioFormat, readonly string[]> = {
   mp4_best: [
     "-f",
     "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
@@ -81,6 +83,9 @@ export function buildInspectArgs(url: string, options?: CookiesOptions): string[
 }
 
 export function buildDownloadArgs(params: BuildDownloadArgsParams): string[] {
+  if (isPhotoFormat(params.format)) {
+    throw new Error(`Format foto '${params.format}' tidak diproses oleh buildDownloadArgs video/audio.`);
+  }
   const args: string[] = [
     "--no-playlist",
     "--no-exec",
@@ -90,7 +95,7 @@ export function buildDownloadArgs(params: BuildDownloadArgsParams): string[] {
     PROGRESS_DOWNLOAD_TEMPLATE,
     "--progress-template",
     PROGRESS_POSTPROCESS_TEMPLATE,
-    ...FORMAT_ARGS[params.format],
+    ...FORMAT_ARGS[params.format as VideoOrAudioFormat],
     "-o",
     params.outputTemplate,
     "--print",
@@ -102,6 +107,24 @@ export function buildDownloadArgs(params: BuildDownloadArgsParams): string[] {
   return args;
 }
 
-export function isAudioFormat(format: MediaFormat): boolean {
-  return format.startsWith("mp3_");
+export function buildYtDlpThumbnailArgs(params: {
+  url: string;
+  outputTemplate: string;
+  cookiesFilePath?: string;
+  cookiesFileExists?: (filePath: string) => boolean;
+}): string[] {
+  const args: string[] = [
+    "--no-playlist",
+    "--no-exec",
+    "--restrict-filenames",
+    "--skip-download",
+    "--write-thumbnail",
+    "-o",
+    params.outputTemplate,
+  ];
+  appendCookiesIfPresent(args, params);
+  args.push("--", params.url);
+  return args;
 }
+
+export { isAudioFormat, isPhotoFormat };

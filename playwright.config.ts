@@ -15,7 +15,7 @@ export default defineConfig({
     {
       command: "node apps/api/dist/server.js",
       url: "http://127.0.0.1:4000/api/health",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       timeout: 30_000,
       env: {
         API_HOST: "127.0.0.1",
@@ -26,7 +26,7 @@ export default defineConfig({
     {
       command: "node scripts/start-web-standalone.mjs",
       url: "http://localhost:3000",
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       timeout: 30_000,
       env: {
         NODE_ENV: "production",

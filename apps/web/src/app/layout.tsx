@@ -25,9 +25,9 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AllArdn — Local Media Archiver",
+  title: "AllArdn — Self-Hosted Media Archiver",
   description:
-    "Self-hosted MP4 and MP3 archiver for YouTube, TikTok, Instagram, X/Twitter, and Facebook.",
+    "Self-hosted MP4, MP3, and Photo/Carousel (IMG/ZIP) archiver for YouTube, TikTok, Instagram, X/Twitter, and Facebook.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -36,7 +36,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       lang="id"
       className={`${spaceGrotesk.variable} ${plusJakarta.variable} ${ibmPlexMono.variable}`}
     >
-      <body className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] antialiased">
+      <body className="min-h-screen bg-[var(--bg-void)] text-[var(--ink-primary)] antialiased">
         {children}
       </body>
     </html>

@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_FORMAT_OPTIONS, type InspectResponse } from "@allardn/shared";
+import {
+  DEFAULT_FORMAT_OPTIONS,
+  DEFAULT_PHOTO_FORMAT_OPTIONS,
+  type InspectResponse,
+} from "@allardn/shared";
 import type {
   DownloadExecutionHandle,
   DownloadResult,
@@ -30,6 +34,7 @@ function createControlledEngine(options?: { durationSeconds?: number }) {
     async checkBinaries() {
       return {
         ytDlp: { available: true, version: "2025.03.31" },
+        galleryDl: { available: true, version: "1.29.3" },
         ffmpeg: { available: true, version: "ffmpeg version 7.1" },
       };
     },
@@ -37,11 +42,14 @@ function createControlledEngine(options?: { durationSeconds?: number }) {
       return {
         platform: "youtube",
         normalizedUrl: url,
+        mediaKind: "video",
+        photoCount: 1,
         title: "Sample Archiver Video",
         uploader: "AllArdn Channel",
         durationSeconds,
         thumbnail: "https://i.ytimg.com/vi/abc/hqdefault.jpg",
         availableFormats: [...DEFAULT_FORMAT_OPTIONS],
+        availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
       };
     },
     startDownload(params: StartDownloadParams): DownloadExecutionHandle {
