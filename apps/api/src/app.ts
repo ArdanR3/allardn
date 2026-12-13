@@ -11,7 +11,6 @@ import {
   type JobProgressEvent,
 } from "@allardn/shared";
 import { isAllowedCorsOrigin, type ApiConfig } from "./config.js";
-import { OnDemandPreviewMuxer } from "./media/previewMuxer.js";
 import {
   createPreviewProxyHandlers,
   type PreviewFetchFn,
@@ -26,7 +25,6 @@ export interface BuildAppDeps {
   engine: MediaEngine;
   queue: JobQueueManager;
   previewStore?: PreviewTokenStore;
-  previewMuxer?: OnDemandPreviewMuxer;
   previewFetch?: PreviewFetchFn;
   previewYoutubeProxyFetch?: PreviewFetchFn;
   previewDnsLookup?: DnsLookupFn;
@@ -38,18 +36,8 @@ const uuidParamSchema = z.string().uuid("ID job harus berupa UUID valid.");
 export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   const { config, engine, queue } = deps;
   const previewStore = deps.previewStore ?? new PreviewTokenStore();
-  const previewMuxer =
-    deps.previewMuxer ??
-    new OnDemandPreviewMuxer({
-      previewTempDir: config.previewTempDir,
-      cookiesTempDir: config.cookiesTempDir,
-      ytDlpBin: config.ytDlpBin,
-      ytPotProviderUrl: config.ytPotProviderUrl,
-      youtubeProxyUrl: config.youtubeProxyUrl,
-    });
   const previewProxy = createPreviewProxyHandlers({
     store: previewStore,
-    muxer: previewMuxer,
     fetchFn: deps.previewFetch,
     youtubeProxyUrl: config.youtubeProxyUrl,
     youtubeProxyFetchFn: deps.previewYoutubeProxyFetch,
@@ -76,8 +64,11 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     ],
   });
 
-  app.get("/api/health", async (_request, reply) => {
-    const binaries = await engine.checkBinaries();
+  app.get<{ Querystring: { refresh?: string } }>("/api/health", async (request, reply) => {
+    const refresh =
+      request.query?.refresh === "1" ||
+      request.query?.refresh === "true";
+    const binaries = await engine.checkBinaries({ refresh });
     const status =
       binaries.ytDlp.available && binaries.galleryDl.available && binaries.ffmpeg.available
         ? "ok"
@@ -280,9 +271,9 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     return reply.status(200).send({ deleted: true, id: idParsed.data });
   });
 
-  app.get<{ Params: { token: string } }>(
-    "/api/preview/stream/:token",
-    previewProxy.handleStream
+  app.get<{ Querystring: { url?: string; platform?: string } }>(
+    "/api/thumbnail",
+    previewProxy.handleDirectThumbnail
   );
   app.get<{ Params: { token: string }; Querystring: { platform?: string } }>(
     "/api/preview/image/:token/thumb",

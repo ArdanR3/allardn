@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
   DEFAULT_FORMAT_OPTIONS,
   DEFAULT_PHOTO_FORMAT_OPTIONS,
+  getYouTubeFallbackThumbnailUrl,
   isPhotoFormat,
   validateMediaUrl,
   type BinaryHealth,
@@ -38,11 +40,8 @@ import {
   normalizeYouTubeShortsUrl,
 } from "./ytDlpArgs.js";
 import { resolveCookiesForPlatform, withTempCookieFile } from "./cookiesResolver.js";
-import { MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS } from "./previewMuxer.js";
 import {
-  isSafeUpstreamPreviewUrl,
   sanitizeUpstreamHeaders,
-  type PreviewStreamTarget,
   type PreviewTokenStore,
 } from "./previewStore.js";
 import { redactProxyCredentials } from "./proxySecurity.js";
@@ -81,8 +80,12 @@ export interface DownloadExecutionHandle {
   cancel: () => void;
 }
 
+export interface CheckBinariesOptions {
+  refresh?: boolean;
+}
+
 export interface MediaEngine {
-  checkBinaries(): Promise<{
+  checkBinaries(options?: CheckBinariesOptions): Promise<{
     ytDlp: BinaryHealth;
     galleryDl: BinaryHealth;
     ffmpeg: BinaryHealth;
@@ -98,6 +101,10 @@ export interface YtDlpMediaEngineOptions extends MediaRuntimeOverrides {
   maxPhotosPerJob?: number;
   inspectTimeoutMs?: number;
   inspectCacheTtlMs?: number;
+  binaryCheckTimeoutMs?: number;
+  binaryCacheTtlMs?: number;
+  binaryExistsFn?: (bin: string) => boolean;
+  nowFn?: () => number;
   convertImage?: ConvertImageFn;
   previewStore?: PreviewTokenStore;
   spawnFn?: typeof spawn;
@@ -132,8 +139,9 @@ export interface RawYtDlpMetadata {
   formats?: unknown;
 }
 
-const HEVC_CODEC_RE = /(bytevc1|hvc1|hev1|hevc|h265)/i;
-const H264_CODEC_RE = /(avc1|h264)/i;
+export const DEFAULT_BINARY_PROBE_TIMEOUT_MS = 15_000;
+export const DEFAULT_BINARY_CACHE_TTL_MS = 5 * 60 * 1000;
+
 const YT_BOT_OR_CHALLENGE_RE =
   /sign in to confirm|not a bot|confirm your age|http error 429|http error 403|403:\s*forbidden|player response|unable to extract|bot check|cookies|requested format is not available|video unavailable|po token|sabr|nsig|signature extraction|login required/i;
 const IMPERSONATE_MISSING_RE = /impersonate target|curl_cffi|impersonation/i;
@@ -230,242 +238,113 @@ export function extractYtDlpErrorMessage(
  */
 export const normalizeYtDlpTargetUrl = normalizeYouTubeShortsUrl;
 
-function isDirectHttpProtocol(protocol: unknown): boolean {
-  if (typeof protocol !== "string" || protocol.trim() === "") return true;
-  const p = protocol.toLowerCase();
-  return p === "https" || p === "http";
+interface BinaryProbeResult extends BinaryHealth {
+  timedOut: boolean;
+  notFound: boolean;
 }
 
-function isHevcCodec(vcodec: string): boolean {
-  return HEVC_CODEC_RE.test(vcodec);
-}
+/**
+ * Checks whether an executable binary exists at an explicit path or anywhere on process.env.PATH.
+ */
+export function binaryExistsInPath(bin: string): boolean {
+  const trimmed = bin.trim();
+  if (!trimmed) return false;
 
-function mergeFormatCookies(
-  headers: Record<string, string>,
-  formatCookies: unknown,
-  metaCookies: unknown
-): Record<string, string> {
-  const cookieRaw =
-    typeof formatCookies === "string" && formatCookies.trim().length > 0
-      ? formatCookies
-      : typeof metaCookies === "string" && metaCookies.trim().length > 0
-        ? metaCookies
-        : null;
-
-  if (!cookieRaw) return headers;
-  const sanitized = sanitizeUpstreamHeaders({ Cookie: cookieRaw });
-  if (sanitized.Cookie && !headers.Cookie && !headers.cookie) {
-    return { ...headers, Cookie: sanitized.Cookie };
-  }
-  return headers;
-}
-
-function inferMimeType(ext: unknown, isAudioOnly: boolean): string {
-  const clean = typeof ext === "string" ? ext.toLowerCase().trim() : "";
-  if (isAudioOnly) {
-    if (clean === "m4a" || clean === "mp4") return "audio/mp4";
-    if (clean === "webm") return "audio/webm";
-    if (clean === "mp3") return "audio/mpeg";
-    return "audio/mp4";
-  }
-  if (clean === "webm") return "video/webm";
-  return "video/mp4";
-}
-
-export function selectBestProgressivePreview(
-  meta: RawYtDlpMetadata,
-  platform?: Platform
-): { kind: "video" | "audio"; stream: PreviewStreamTarget } | null {
-  const baseHeaders = sanitizeUpstreamHeaders(meta.http_headers);
-  const rawFormats: RawYtDlpFormat[] = Array.isArray(meta.formats)
-    ? (meta.formats as RawYtDlpFormat[])
-    : [];
-
-  const progressiveVideo: Array<{
-    url: string;
-    height: number;
-    ext: string;
-    vcodec: string;
-    tbr: number;
-    headers: Record<string, string>;
-  }> = [];
-
-  const progressiveAudio: Array<{
-    url: string;
-    ext: string;
-    tbr: number;
-    headers: Record<string, string>;
-  }> = [];
-
-  let hasAnyVideoTrack = false;
-
-  for (const fmt of rawFormats) {
-    const vcodecRaw = typeof fmt?.vcodec === "string" ? fmt.vcodec.toLowerCase().trim() : "";
-    const acodecRaw = typeof fmt?.acodec === "string" ? fmt.acodec.toLowerCase().trim() : "";
-    const ext = typeof fmt?.ext === "string" ? fmt.ext.toLowerCase().trim() : "mp4";
-
-    if (vcodecRaw !== "none" && (vcodecRaw !== "" || ext === "mp4")) {
-      hasAnyVideoTrack = true;
-    }
-
-    if (typeof fmt?.url !== "string" || !isSafeUpstreamPreviewUrl(fmt.url)) continue;
-    if (!isDirectHttpProtocol(fmt.protocol)) continue;
-
-    // Reject HEVC/H.265 (bytevc1/hvc1/hev1) for browser preview to prevent 0:00 freeze
-    if (vcodecRaw && isHevcCodec(vcodecRaw)) continue;
-
-    const isXProgressiveMp4 =
-      platform === "x" &&
-      ext === "mp4" &&
-      vcodecRaw !== "none" &&
-      acodecRaw !== "none";
-
-    const hasVideo = (vcodecRaw !== "" && vcodecRaw !== "none") || isXProgressiveMp4;
-    const hasAudio =
-      (acodecRaw !== "" && acodecRaw !== "none" && acodecRaw !== "unknown") ||
-      isXProgressiveMp4;
-
-    const tbr = typeof fmt.tbr === "number" && Number.isFinite(fmt.tbr) ? fmt.tbr : 0;
-    const height = typeof fmt.height === "number" && Number.isFinite(fmt.height) ? fmt.height : 0;
-    const mergedHeaders = mergeFormatCookies(
-      {
-        ...baseHeaders,
-        ...sanitizeUpstreamHeaders(fmt.http_headers),
-      },
-      fmt.cookies,
-      meta.cookies
-    );
-
-    if (hasVideo && hasAudio) {
-      progressiveVideo.push({
-        url: fmt.url,
-        height,
-        ext,
-        vcodec: vcodecRaw,
-        tbr,
-        headers: mergedHeaders,
-      });
-    } else if (
-      !hasVideo &&
-      hasAudio &&
-      (ext === "m4a" || ext === "mp3" || ext === "webm" || ext === "mp4")
-    ) {
-      progressiveAudio.push({ url: fmt.url, ext, tbr, headers: mergedHeaders });
-    }
-  }
-
-  if (progressiveVideo.length > 0) {
-    // Score candidates: strongly prefer H.264 (avc1) MP4 between 360p and 720p
-    const score = (c: { height: number; ext: string; vcodec: string; tbr: number }) => {
-      const h264Bonus = H264_CODEC_RE.test(c.vcodec) ? 2000 : 0;
-      const mp4Bonus = c.ext === "mp4" ? 1000 : 0;
-      let resScore = 0;
-      if (c.height >= 360 && c.height <= 720) {
-        resScore = 500 + c.height;
-      } else if (c.height > 720) {
-        resScore = 400 - Math.min(300, (c.height - 720) / 4);
-      } else {
-        resScore = 200 + c.height;
+  const isExecutableFile = (candidate: string): boolean => {
+    try {
+      const stat = fsSync.statSync(candidate);
+      if (!stat.isFile()) return false;
+      if (process.platform !== "win32") {
+        fsSync.accessSync(candidate, fsSync.constants.X_OK);
       }
-      return h264Bonus + mp4Bonus + resScore + Math.min(50, c.tbr / 100);
-    };
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
-    progressiveVideo.sort((a, b) => score(b) - score(a));
-    const best = progressiveVideo[0]!;
-    return {
-      kind: "video",
-      stream: {
-        url: best.url,
-        headers: best.headers,
-        mimeType: inferMimeType(best.ext, false),
-        canSeek: true,
-      },
-    };
+  if (trimmed.includes(path.sep) || trimmed.includes("/")) {
+    return isExecutableFile(trimmed);
   }
 
-  // Fallback: top-level direct progressive URL (skip HEVC so TikTok/IG never freeze at 0:00)
-  if (
-    typeof meta.url === "string" &&
-    isSafeUpstreamPreviewUrl(meta.url) &&
-    isDirectHttpProtocol(meta.protocol)
-  ) {
-    const vcodec = typeof meta.vcodec === "string" ? meta.vcodec.toLowerCase() : "";
-    if (!isHevcCodec(vcodec)) {
-      const isAudioOnly = vcodec === "none";
-      return {
-        kind: isAudioOnly ? "audio" : "video",
-        stream: {
-          url: meta.url,
-          headers: mergeFormatCookies(baseHeaders, undefined, meta.cookies),
-          mimeType: inferMimeType(meta.ext, isAudioOnly),
-          canSeek: true,
-        },
-      };
+  const pathEnv = process.env.PATH ?? "";
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts =
+    process.platform === "win32"
+      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+          .split(";")
+          .map((e) => e.trim())
+          .filter(Boolean)
+      : [""];
+
+  const hasKnownExt =
+    process.platform === "win32" &&
+    exts.some((ext) => trimmed.toLowerCase().endsWith(ext.toLowerCase()));
+
+  for (const dir of dirs) {
+    if (hasKnownExt || process.platform !== "win32") {
+      if (isExecutableFile(path.join(dir, trimmed))) return true;
+    } else {
+      if (isExecutableFile(path.join(dir, trimmed))) return true;
+      for (const ext of exts) {
+        if (isExecutableFile(path.join(dir, `${trimmed}${ext}`))) return true;
+      }
     }
   }
 
-  // Only return audio-only preview if there are NO video tracks at all (otherwise let on-demand muxer build full MP4)
-  if (!hasAnyVideoTrack && progressiveAudio.length > 0) {
-    progressiveAudio.sort((a, b) => {
-      const aMp4 = a.ext === "m4a" || a.ext === "mp4" || a.ext === "mp3" ? 1 : 0;
-      const bMp4 = b.ext === "m4a" || b.ext === "mp4" || b.ext === "mp3" ? 1 : 0;
-      if (aMp4 !== bMp4) return bMp4 - aMp4;
-      return b.tbr - a.tbr;
-    });
-    const bestAudio = progressiveAudio[0]!;
-    return {
-      kind: "audio",
-      stream: {
-        url: bestAudio.url,
-        headers: bestAudio.headers,
-        mimeType: inferMimeType(bestAudio.ext, true),
-        canSeek: true,
-      },
-    };
-  }
-
-  return null;
+  return false;
 }
 
-function runQuickVersionCheck(bin: string, args: string[], timeoutMs = 4000): Promise<BinaryHealth> {
+function probeBinaryVersion(
+  bin: string,
+  args: string[],
+  timeoutMs: number,
+  spawnFn: typeof spawn
+): Promise<BinaryProbeResult> {
   return new Promise((resolve) => {
     let stdout = "";
     let settled = false;
 
-    const finish = (result: BinaryHealth) => {
+    const finish = (result: BinaryProbeResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve(result);
     };
 
-    let child;
+    let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(bin, args, { shell: false, windowsHide: true });
-    } catch {
-      finish({ available: false, version: null });
+      child = spawnFn(bin, args, { shell: false, windowsHide: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      finish({ available: false, version: null, timedOut: false, notFound: code === "ENOENT" });
       return;
     }
 
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish({ available: false, version: null });
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore already exited
+      }
+      finish({ available: false, version: null, timedOut: true, notFound: false });
     }, timeoutMs);
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
 
-    child.on("error", () => {
-      finish({ available: false, version: null });
+    child.on("error", (err) => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      finish({ available: false, version: null, timedOut: false, notFound: code === "ENOENT" });
     });
 
     child.on("close", (code) => {
       if (code === 0) {
         const firstLine = stdout.split(/\r?\n/)[0]?.trim() || null;
-        finish({ available: true, version: firstLine });
+        finish({ available: true, version: firstLine, timedOut: false, notFound: false });
       } else {
-        finish({ available: false, version: null });
+        finish({ available: false, version: null, timedOut: false, notFound: false });
       }
     });
   });
@@ -524,6 +403,10 @@ export class YtDlpMediaEngine implements MediaEngine {
   private readonly youtubeProxyUrl?: string;
   private readonly inspectTimeoutMs: number;
   private readonly inspectCacheTtlMs: number;
+  private readonly binaryCheckTimeoutMs: number;
+  private readonly binaryCacheTtlMs: number;
+  private readonly binaryExistsFn: (bin: string) => boolean;
+  private readonly nowFn: () => number;
   private readonly convertImage?: ConvertImageFn;
   private readonly previewStore?: PreviewTokenStore;
   private readonly spawnFn: typeof spawn;
@@ -535,6 +418,22 @@ export class YtDlpMediaEngine implements MediaEngine {
     string,
     { profileId: string; expiresAt: number }
   >();
+  private binaryHealthCache: {
+    ytDlp: BinaryHealth;
+    galleryDl: BinaryHealth;
+    ffmpeg: BinaryHealth;
+    checkedAtMs: number;
+  } | null = null;
+  private lastKnownGoodBinaries: {
+    ytDlp?: BinaryHealth;
+    galleryDl?: BinaryHealth;
+    ffmpeg?: BinaryHealth;
+  } = {};
+  private inFlightBinaryCheck: Promise<{
+    ytDlp: BinaryHealth;
+    galleryDl: BinaryHealth;
+    ffmpeg: BinaryHealth;
+  }> | null = null;
 
   constructor(options: YtDlpMediaEngineOptions) {
     this.ytDlpBin = options.ytDlpBin;
@@ -548,6 +447,16 @@ export class YtDlpMediaEngine implements MediaEngine {
     this.youtubeProxyUrl = options.youtubeProxyUrl;
     this.inspectTimeoutMs = options.inspectTimeoutMs ?? 30_000;
     this.inspectCacheTtlMs = options.inspectCacheTtlMs ?? 120_000;
+    this.binaryCheckTimeoutMs = Math.max(
+      100,
+      options.binaryCheckTimeoutMs ?? DEFAULT_BINARY_PROBE_TIMEOUT_MS
+    );
+    this.binaryCacheTtlMs = Math.max(
+      0,
+      options.binaryCacheTtlMs ?? DEFAULT_BINARY_CACHE_TTL_MS
+    );
+    this.binaryExistsFn = options.binaryExistsFn ?? binaryExistsInPath;
+    this.nowFn = options.nowFn ?? (() => Date.now());
     this.convertImage = options.convertImage;
     this.previewStore = options.previewStore;
     this.spawnFn = options.spawnFn ?? spawn;
@@ -684,17 +593,92 @@ export class YtDlpMediaEngine implements MediaEngine {
     throw new Error(`${reason} — ${cookieHint}${proxyHint}${potHint}`);
   }
 
-  public async checkBinaries(): Promise<{
+  private resolveBinaryProbe(
+    key: "ytDlp" | "galleryDl" | "ffmpeg",
+    bin: string,
+    probe: BinaryProbeResult
+  ): BinaryHealth {
+    if (probe.available) {
+      const valid: BinaryHealth = { available: true, version: probe.version };
+      this.lastKnownGoodBinaries[key] = valid;
+      return valid;
+    }
+
+    if (probe.notFound || !this.binaryExistsFn(bin)) {
+      delete this.lastKnownGoodBinaries[key];
+      return { available: false, version: null };
+    }
+
+    // Stale-while-revalidate: on transient timeout while binary still exists on PATH,
+    // retain last known valid version instead of flipping falsely to "Belum terpasang".
+    const stale = this.lastKnownGoodBinaries[key];
+    if (probe.timedOut && stale?.available) {
+      return { ...stale };
+    }
+
+    return { available: false, version: null };
+  }
+
+  public async checkBinaries(options?: CheckBinariesOptions): Promise<{
     ytDlp: BinaryHealth;
     galleryDl: BinaryHealth;
     ffmpeg: BinaryHealth;
   }> {
-    const [ytDlp, galleryDl, ffmpeg] = await Promise.all([
-      runQuickVersionCheck(this.ytDlpBin, ["--version"]),
-      runQuickVersionCheck(this.galleryDlBin, ["--version"]),
-      runQuickVersionCheck(this.ffmpegBin, ["-version"]),
-    ]);
-    return { ytDlp, galleryDl, ffmpeg };
+    const now = this.nowFn();
+    const forceRefresh = Boolean(options?.refresh);
+
+    if (
+      !forceRefresh &&
+      this.binaryHealthCache &&
+      this.binaryHealthCache.ytDlp.available &&
+      this.binaryHealthCache.galleryDl.available &&
+      this.binaryHealthCache.ffmpeg.available &&
+      now - this.binaryHealthCache.checkedAtMs < this.binaryCacheTtlMs
+    ) {
+      return {
+        ytDlp: { ...this.binaryHealthCache.ytDlp },
+        galleryDl: { ...this.binaryHealthCache.galleryDl },
+        ffmpeg: { ...this.binaryHealthCache.ffmpeg },
+      };
+    }
+
+    if (this.inFlightBinaryCheck && !forceRefresh) {
+      return this.inFlightBinaryCheck;
+    }
+
+    const work = (async () => {
+      const [ytProbe, glProbe, ffProbe] = await Promise.all([
+        probeBinaryVersion(this.ytDlpBin, ["--version"], this.binaryCheckTimeoutMs, this.spawnFn),
+        probeBinaryVersion(
+          this.galleryDlBin,
+          ["--version"],
+          this.binaryCheckTimeoutMs,
+          this.spawnFn
+        ),
+        probeBinaryVersion(this.ffmpegBin, ["-version"], this.binaryCheckTimeoutMs, this.spawnFn),
+      ]);
+
+      const result = {
+        ytDlp: this.resolveBinaryProbe("ytDlp", this.ytDlpBin, ytProbe),
+        galleryDl: this.resolveBinaryProbe("galleryDl", this.galleryDlBin, glProbe),
+        ffmpeg: this.resolveBinaryProbe("ffmpeg", this.ffmpegBin, ffProbe),
+      };
+
+      this.binaryHealthCache = {
+        ...result,
+        checkedAtMs: this.nowFn(),
+      };
+      return result;
+    })();
+
+    this.inFlightBinaryCheck = work;
+    try {
+      return await work;
+    } finally {
+      if (this.inFlightBinaryCheck === work) {
+        this.inFlightBinaryCheck = null;
+      }
+    }
   }
 
   public async inspect(rawUrl: string, options?: InspectOptions): Promise<InspectResponse> {
@@ -790,13 +774,10 @@ export class YtDlpMediaEngine implements MediaEngine {
     };
 
     let stdout: string;
-    let activeCookiesUsed: string | undefined = platformCookies;
-    let activeYoutubeProfile: YouTubeClientProfile | undefined;
 
     if (platform === "tiktok") {
       // TikTok: use --impersonate chrome WITHOUT cookies first (never pass YouTube cookies);
       // retry with isolated cookies/tiktok.txt only if 403/auth required
-      activeCookiesUsed = undefined;
       try {
         stdout = await runInspectAttempt({ impersonate: "chrome" });
       } catch (firstErr) {
@@ -806,9 +787,7 @@ export class YtDlpMediaEngine implements MediaEngine {
             impersonate: "",
             cookiesPath: platformCookies,
           });
-          activeCookiesUsed = platformCookies;
         } else if (platformCookies && TIKTOK_AUTH_OR_403_RE.test(msg)) {
-          activeCookiesUsed = platformCookies;
           stdout = await runInspectAttempt({
             impersonate: "chrome",
             cookiesPath: platformCookies,
@@ -831,8 +810,6 @@ export class YtDlpMediaEngine implements MediaEngine {
           }),
       });
       stdout = outcome.value;
-      activeYoutubeProfile = outcome.profile;
-      activeCookiesUsed = outcome.profile.useCookies ? platformCookies : undefined;
     } else {
       stdout = await runInspectAttempt({ cookiesPath: platformCookies });
     }
@@ -869,45 +846,19 @@ export class YtDlpMediaEngine implements MediaEngine {
         ? Math.round(meta.duration)
         : null;
 
-    const rawThumbnail = sanitizeThumbnail(meta.thumbnail);
+    const rawThumbnail =
+      sanitizeThumbnail(meta.thumbnail) ??
+      (platform === "youtube" ? getYouTubeFallbackThumbnailUrl(targetUrl) : null);
     const thumbHeaders = sanitizeUpstreamHeaders(meta.http_headers);
-    const selectedPreview = selectBestProgressivePreview(meta, platform);
-    const canOnDemandMux =
-      !selectedPreview &&
-      (durationSeconds === null || durationSeconds <= MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS);
 
-    const preview = this.previewStore
-      ? selectedPreview
+    const preview =
+      this.previewStore && rawThumbnail
         ? this.previewStore.register({
             platform,
-            kind: selectedPreview.kind,
-            videoStream: selectedPreview.stream,
-            thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
+            kind: "none",
+            thumbnail: { url: rawThumbnail, headers: thumbHeaders },
           })
-        : canOnDemandMux
-          ? this.previewStore.register({
-              platform,
-              kind: "video",
-              muxSource: {
-                url: targetUrl,
-                platform,
-                durationSeconds,
-                cookiesFilePath: activeCookiesUsed,
-                extractorArgs: activeYoutubeProfile?.extractorArgs,
-                userAgent: activeYoutubeProfile?.userAgent,
-                ytPotProviderUrl: runtime.ytPotProviderUrl,
-                youtubeProxyUrl: runtime.youtubeProxyUrl,
-              },
-              thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
-              note: "Stream DASH/HLS terpisah otomatis di-mux on-demand ke MP4 faststart saat diputar.",
-            })
-          : this.previewStore.register({
-              platform,
-              kind: "none",
-              thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
-              note: "Video DASH/HLS berdurasi >10 menit — langsung pilih kualitas MP4/MP3 untuk mengunduh penuh.",
-            })
-      : undefined;
+        : undefined;
 
     return {
       platform,
@@ -917,7 +868,7 @@ export class YtDlpMediaEngine implements MediaEngine {
       title,
       uploader,
       durationSeconds,
-      thumbnail: preview?.thumbnailUrl ?? rawThumbnail,
+      thumbnail: rawThumbnail,
       availableFormats: buildAvailableFormats(meta.formats),
       availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
       ...(preview ? { preview } : {}),

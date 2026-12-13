@@ -3,6 +3,7 @@ import type {
   HealthResponse,
   InspectResponse,
   MediaFormat,
+  Platform,
 } from "@allardn/shared";
 
 const DEFAULT_API_URL = "http://localhost:4000";
@@ -59,6 +60,20 @@ export function resolvePreviewAssetUrl(relativeOrAbsolutePath: string): string {
   return `${getApiBaseUrl()}${normalized}`;
 }
 
+/**
+ * Routes external thumbnail URLs (`https://...`) through the anti-hotlink/SSRF-safe
+ * `/api/thumbnail?url=...` backend proxy while resolving already-proxied `/api/...` paths directly.
+ */
+export function getThumbnailProxyUrl(rawUrl: string, platform?: Platform): string {
+  const trimmed = rawUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    const params = new URLSearchParams({ url: trimmed });
+    if (platform) params.set("platform", platform);
+    return `${getApiBaseUrl()}/api/thumbnail?${params.toString()}`;
+  }
+  return resolvePreviewAssetUrl(trimmed);
+}
+
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   const data = (await response.json().catch(() => null)) as
     | (T & { error?: string })
@@ -76,8 +91,14 @@ async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   return data as T;
 }
 
-export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  const res = await fetch(`${getApiBaseUrl()}/api/health`, {
+export async function fetchHealth(
+  options?: { refresh?: boolean; signal?: AbortSignal } | AbortSignal
+): Promise<HealthResponse> {
+  const isSignal = options instanceof AbortSignal;
+  const refresh = !isSignal && Boolean(options?.refresh);
+  const signal = isSignal ? options : options?.signal;
+  const query = refresh ? "?refresh=1" : "";
+  const res = await fetch(`${getApiBaseUrl()}/api/health${query}`, {
     method: "GET",
     cache: "no-store",
     signal,

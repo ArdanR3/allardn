@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import {
+  getYouTubeFallbackThumbnailUrl,
   isTerminalJobStatus,
   PLATFORM_LABELS,
   type DownloadJob,
   type MediaFormat,
 } from "@allardn/shared";
-import { getJobFileUrl, resolvePreviewAssetUrl } from "@/lib/apiClient";
+import { getJobFileUrl, getThumbnailProxyUrl } from "@/lib/apiClient";
 import {
   formatBytes,
   formatDuration,
@@ -47,23 +48,56 @@ export function JobQueueTable({
   onRefresh,
 }: JobQueueTableProps) {
   const reducedMotion = useReducedMotion();
-  const [hoveredJob, setHoveredJob] = useState<DownloadJob | null>(null);
+  const [hoveredJobId, setHoveredJobId] = useState<string | null>(null);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [failedThumbIds, setFailedThumbIds] = useState<Set<string>>(() => new Set());
 
+  const hoveredJob = hoveredJobId ? jobs.find((item) => item.id === hoveredJobId) ?? null : null;
+
+  // Immediately clear hover state if the hovered job disappears from the list (e.g. after Delete)
+  useEffect(() => {
+    if (hoveredJobId && !jobs.some((item) => item.id === hoveredJobId)) {
+      setHoveredJobId(null);
+    }
+  }, [jobs, hoveredJobId]);
+
+  // Clear stuck hover preview on page/container scroll or window blur
+  useEffect(() => {
+    if (!hoveredJobId) return;
+    const clearHover = () => setHoveredJobId(null);
+    window.addEventListener("scroll", clearHover, { capture: true, passive: true });
+    window.addEventListener("blur", clearHover);
+    return () => {
+      window.removeEventListener("scroll", clearHover, { capture: true });
+      window.removeEventListener("blur", clearHover);
+    };
+  }, [hoveredJobId]);
+
   const handleRowMove = (event: MouseEvent<HTMLElement>, job: DownloadJob) => {
-    setHoveredJob(job);
+    setHoveredJobId(job.id);
     const maxX = typeof window !== "undefined" ? window.innerWidth - 264 : event.clientX;
     const clampedX = Math.max(88, Math.min(maxX, event.clientX + 24));
     const clampedY = Math.max(76, event.clientY - 216);
     setCursorPos({ x: clampedX, y: clampedY });
   };
 
-  const getHoverThumbUrl = (job: DownloadJob): string => {
-    if (job.thumbnail && !failedThumbIds.has(job.id)) {
-      return resolvePreviewAssetUrl(job.thumbnail);
+  const handleDeleteClick = (jobId: string) => {
+    setHoveredJobId(null);
+    onCancelOrDelete(jobId);
+  };
+
+  const resolveJobThumbUrl = (job: DownloadJob): string | null => {
+    if (failedThumbIds.has(job.id)) {
+      return null;
     }
-    return `/showcase/${job.platform}.jpg`;
+    const rawThumb =
+      job.thumbnailUrl ??
+      job.thumbnail ??
+      (job.platform === "youtube" ? getYouTubeFallbackThumbnailUrl(job.url) : null);
+    if (!rawThumb) {
+      return null;
+    }
+    return getThumbnailProxyUrl(rawThumb, job.platform);
   };
 
   return (
@@ -127,7 +161,7 @@ export function JobQueueTable({
             Belum ada tugas di antrean
           </p>
           <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[var(--ink-secondary)]">
-            Tempel tautan video atau foto carousel di konsol Capture, pratinjau isinya secara penuh,
+            Tempel tautan video atau foto carousel di konsol Capture, cek pratinjau thumbnail-nya,
             lalu klik Mulai Unduh.
           </p>
         </div>
@@ -135,7 +169,7 @@ export function JobQueueTable({
         <>
           {/* Desktop Editorial Hover-Preview Table (md+) */}
           <div
-            onMouseLeave={() => setHoveredJob(null)}
+            onMouseLeave={() => setHoveredJobId(null)}
             className="mt-6 hidden md:block"
           >
             {/* Column Headers */}
@@ -264,7 +298,7 @@ export function JobQueueTable({
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => onCancelOrDelete(job.id)}
+                          onClick={() => handleDeleteClick(job.id)}
                           className={`min-h-[32px] whitespace-nowrap rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
                             isHovered
                               ? "border-white bg-white text-[#0D0D0F]"
@@ -292,7 +326,7 @@ export function JobQueueTable({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => onCancelOrDelete(job.id)}
+                            onClick={() => handleDeleteClick(job.id)}
                             className={`min-h-[32px] whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
                               isHovered
                                 ? "border-white/80 text-white hover:bg-white hover:text-[#0D0D0F]"
@@ -321,7 +355,7 @@ export function JobQueueTable({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => onCancelOrDelete(job.id)}
+                            onClick={() => handleDeleteClick(job.id)}
                             className={`min-h-[32px] rounded-full border px-2.5 py-1 text-[11px] font-medium ${
                               isHovered
                                 ? "border-white/70 text-white"
@@ -480,8 +514,13 @@ export function JobQueueTable({
         </>
       )}
 
-      {/* Floating Cursor-Follow Thumbnail Preview Card (Desktop Hover Only) */}
+      {/* Floating Cursor-Follow Thumbnail Preview Card (Desktop Hover Only; suppressed if no valid thumbnail) */}
       {hoveredJob && (() => {
+        const hoverThumbSrc = resolveJobThumbUrl(hoveredJob);
+        // Never display an empty dark card with `--:--` when a failed non-YouTube job has no valid thumbnail
+        if (!hoverThumbSrc) {
+          return null;
+        }
         const hoverStatus = getStatusDisplay(hoveredJob.status, hoveredJob.phase, hoveredJob.format);
         const hoverFormat = getFormatDisplay(hoveredJob.format, {
           fileName: hoveredJob.fileName,
@@ -489,12 +528,13 @@ export function JobQueueTable({
           photoCount: hoveredJob.photoCount,
         });
         const hoverPct = Math.max(0, Math.min(100, Math.round(hoveredJob.percent)));
-        const hoverThumbSrc = getHoverThumbUrl(hoveredJob);
         const isPhotoHover =
           hoveredJob.mediaKind === "photo" || hoveredJob.mediaKind === "carousel";
         const durationBadge = isPhotoHover
           ? `${hoveredJob.photoCount ?? 1} FOTO`
-          : formatDuration(hoveredJob.durationSeconds);
+          : hoveredJob.durationSeconds !== null
+            ? formatDuration(hoveredJob.durationSeconds)
+            : null;
 
         return (
           <motion.div
@@ -541,10 +581,12 @@ export function JobQueueTable({
                 {hoverFormat.shortLabel}
               </span>
 
-              {/* Duration / Slide Pill (Bottom-Right) */}
-              <span className="font-mono-tech absolute bottom-2 right-2 bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                {durationBadge}
-              </span>
+              {/* Duration / Slide Pill (Bottom-Right, hidden if unknown) */}
+              {durationBadge && (
+                <span className="font-mono-tech absolute bottom-2 right-2 bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  {durationBadge}
+                </span>
+              )}
             </div>
 
             {/* Crisp Editorial Status & Progress Bar Footer */}

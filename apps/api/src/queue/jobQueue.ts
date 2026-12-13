@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  getYouTubeFallbackThumbnailUrl,
   isAudioFormat,
   isPhotoFormat,
   isTerminalJobStatus,
@@ -165,6 +166,7 @@ export class JobQueueManager {
       photoCount: job.photoCount,
       title: job.title,
       thumbnail: job.thumbnail,
+      thumbnailUrl: job.thumbnailUrl ?? job.thumbnail,
       durationSeconds: job.durationSeconds,
       fileName: job.fileName,
       fileSizeBytes: job.fileSizeBytes,
@@ -179,14 +181,15 @@ export class JobQueueManager {
       throw new Error(validated.error);
     }
 
-    const initialThumb = this.previewStore
-      ? this.previewStore.register({
-          platform: validated.platform,
-          kind: "none",
-        }).thumbnailUrl ?? null
-      : null;
-
     const canonicalUrl = normalizeYouTubeShortsUrl(validated.normalizedUrl);
+    // For YouTube, eagerly assign the real hqdefault.jpg thumbnail from the 11-char Video ID
+    // so hover cards always show the real video cover even if yt-dlp fails before inspect completes.
+    // For non-YouTube platforms, stay null until real metadata provides a valid thumbnail.
+    const initialThumb =
+      validated.platform === "youtube"
+        ? getYouTubeFallbackThumbnailUrl(canonicalUrl)
+        : null;
+
     const nowIso = this.nowFn().toISOString();
     const job: DownloadJob = {
       id: crypto.randomUUID(),
@@ -202,6 +205,7 @@ export class JobQueueManager {
       uploader: null,
       durationSeconds: null,
       thumbnail: initialThumb,
+      thumbnailUrl: initialThumb,
       fileName: null,
       fileSizeBytes: null,
       errorMessage: null,
@@ -426,17 +430,13 @@ export class JobQueueManager {
       job.title = metadata.title;
       job.uploader = metadata.uploader;
       job.durationSeconds = metadata.durationSeconds;
-      if (metadata.preview?.thumbnailUrl) {
-        job.thumbnail = metadata.preview.thumbnailUrl;
-      } else if (metadata.thumbnail && this.previewStore && /^https?:\/\//i.test(metadata.thumbnail)) {
-        job.thumbnail =
-          this.previewStore.register({
-            platform: job.platform,
-            kind: "none",
-            thumbnail: { url: metadata.thumbnail, headers: {} },
-          }).thumbnailUrl ?? job.thumbnail;
-      } else if (metadata.thumbnail) {
-        job.thumbnail = metadata.thumbnail;
+      const resolvedThumb =
+        metadata.thumbnail ??
+        metadata.preview?.thumbnailUrl ??
+        (job.platform === "youtube" ? getYouTubeFallbackThumbnailUrl(targetUrl) : null);
+      if (resolvedThumb) {
+        job.thumbnail = resolvedThumb;
+        job.thumbnailUrl = resolvedThumb;
       }
 
       if (

@@ -104,9 +104,15 @@ export function EngineStatusPill({
                 Backend Fastify belum merespons.
               </p>
               <p>
-                Jalankan <code className="font-mono-tech text-[var(--ink-primary)]">npm run dev</code> atau{" "}
-                <code className="font-mono-tech text-[var(--ink-primary)]">docker compose up --build</code> untuk
-                menyalakan API port 4000.
+                Jalankan{" "}
+                <code className="rounded bg-[var(--code-bg)] px-1.5 py-0.5 font-mono-tech text-[11px] font-semibold text-[var(--code-fg)]">
+                  npm run dev
+                </code>{" "}
+                atau{" "}
+                <code className="rounded bg-[var(--code-bg)] px-1.5 py-0.5 font-mono-tech text-[11px] font-semibold text-[var(--code-fg)]">
+                  docker compose up --build
+                </code>{" "}
+                untuk menyalakan API port 4000.
               </p>
             </div>
           ) : (
@@ -163,8 +169,10 @@ export function EngineStatusPill({
           {!isReady && !isOffline && (
             <p className="mt-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-well)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
               Siap dijalankan instan lewat{" "}
-              <code className="font-mono-tech text-white">docker compose up --build</code> dengan
-              yt-dlp, gallery-dl, dan FFmpeg terpasang otomatis.
+              <code className="rounded bg-[var(--code-bg)] px-1.5 py-0.5 font-mono-tech text-[11px] font-semibold text-[var(--code-fg)]">
+                docker compose up --build
+              </code>{" "}
+              dengan yt-dlp, gallery-dl, dan FFmpeg terpasang otomatis.
             </p>
           )}
         </div>

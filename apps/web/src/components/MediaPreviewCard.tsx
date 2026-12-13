@@ -3,12 +3,13 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { motion } from "framer-motion";
 import {
+  getYouTubeFallbackThumbnailUrl,
   PLATFORM_LABELS,
   type InspectResponse,
   type MediaFormat,
 } from "@allardn/shared";
-import { resolvePreviewAssetUrl } from "@/lib/apiClient";
-import { formatBroadcastDuration, getMediaKindBadge } from "@/lib/formatters";
+import { getThumbnailProxyUrl, resolvePreviewAssetUrl } from "@/lib/apiClient";
+import { formatDuration, getMediaKindBadge } from "@/lib/formatters";
 import type { TheaterModalPayload } from "./MediaTheaterModal";
 
 interface MediaPreviewCardProps {
@@ -53,23 +54,16 @@ export function MediaPreviewCard({
   const [selectedAudio, setSelectedAudio] = useState<MediaFormat>("mp3_320");
   const [selectedPhoto, setSelectedPhoto] = useState<MediaFormat>("photo_original");
   const [thumbFailed, setThumbFailed] = useState(false);
-  const [stageMode, setStageMode] = useState<"player" | "poster">("player");
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
-  const [detectedDuration, setDetectedDuration] = useState<number | null>(
-    media.durationSeconds
-  );
 
   const preview = media.preview;
-  const rawThumbRef = preview?.thumbnailUrl ?? media.thumbnail;
-  const resolvedThumbSrc = rawThumbRef ? resolvePreviewAssetUrl(rawThumbRef) : null;
-  const resolvedVideoSrc =
-    preview?.kind === "video" && preview.videoStreamUrl
-      ? resolvePreviewAssetUrl(preview.videoStreamUrl)
-      : null;
-  const resolvedAudioSrc =
-    preview?.kind === "audio" && preview.videoStreamUrl
-      ? resolvePreviewAssetUrl(preview.videoStreamUrl)
-      : null;
+  const rawThumbRef =
+    media.thumbnail ??
+    preview?.thumbnailUrl ??
+    (media.platform === "youtube" ? getYouTubeFallbackThumbnailUrl(media.normalizedUrl) : null);
+  const resolvedThumbSrc = rawThumbRef
+    ? getThumbnailProxyUrl(rawThumbRef, media.platform)
+    : null;
   const resolvedImageSlides =
     preview?.kind === "images" && preview.imageUrls && preview.imageUrls.length > 0
       ? preview.imageUrls.map((u) => resolvePreviewAssetUrl(u))
@@ -78,10 +72,8 @@ export function MediaPreviewCard({
   useEffect(() => {
     setMode(media.mediaKind === "photo" || media.mediaKind === "carousel" ? "photo" : "mp4");
     setThumbFailed(false);
-    setStageMode("player");
     setActiveSlideIdx(0);
-    setDetectedDuration(media.durationSeconds);
-  }, [media.normalizedUrl, media.mediaKind, media.durationSeconds]);
+  }, [media.normalizedUrl, media.mediaKind]);
 
   const availableVideoSet = new Set(media.availableFormats.map((item) => item.format));
   const activeFormat =
@@ -117,18 +109,6 @@ export function MediaPreviewCard({
             ? "Unduh file gambar langsung via gallery-dl"
             : "Unduh thumbnail / cover HD video";
 
-  const openFullVideoTheater = () => {
-    if (!resolvedVideoSrc) return;
-    onOpenTheater({
-      mode: "video",
-      title: media.title,
-      subtitle: `${PLATFORM_LABELS[media.platform]} · Full Seeking Stream Preview`,
-      badge: PLATFORM_LABELS[media.platform].toUpperCase(),
-      videoSrc: resolvedVideoSrc,
-      poster: resolvedThumbSrc ?? undefined,
-    });
-  };
-
   const openPhotoLightbox = (startIndex = activeSlideIdx) => {
     const slides =
       resolvedImageSlides.length > 0
@@ -148,6 +128,9 @@ export function MediaPreviewCard({
   };
 
   const safeSlideIdx = Math.min(activeSlideIdx, Math.max(0, resolvedImageSlides.length - 1));
+  const durationLabel = isPhotoOnly
+    ? `${media.photoCount ?? 1} SLIDE`
+    : formatDuration(media.durationSeconds);
 
   return (
     <motion.section
@@ -155,23 +138,21 @@ export function MediaPreviewCard({
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.28, ease: "easeOut" }}
-      aria-label="Broadcast Media Preview Deck"
+      aria-label="Pratinjau Thumbnail dan Pilihan Format Media"
       className="scroll-mt-24 overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-card)]"
     >
       <div className="grid grid-cols-1 lg:grid-cols-12">
-        {/* Left: Full Streaming Video / Carousel Photo Stage */}
+        {/* Left: Clean Thumbnail Preview or Photo Carousel Stage */}
         <div className="flex flex-col justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-stage)] p-4 text-white lg:col-span-6 lg:border-b-0 lg:border-r">
-          {/* Top Stage Action Strip */}
+          {/* Top Stage Strip */}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="font-mono-tech bg-[var(--accent-crimson)] px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-white">
                 {getMediaKindBadge(media.mediaKind, media.photoCount)}
               </span>
-              {resolvedVideoSrc && (
-                <span className="font-mono-tech rounded border border-white/25 bg-white/10 px-2 py-0.5 text-[10px] uppercase tracking-wider text-white/90">
-                  {preview?.canSeek ? "RANGE 206 SEEK" : "STREAM PREVIEW"}
-                </span>
-              )}
+              <span className="font-mono-tech rounded border border-white/25 bg-white/10 px-2 py-0.5 text-[10px] uppercase tracking-wider text-white/90">
+                {PLATFORM_LABELS[media.platform]}
+              </span>
               {resolvedImageSlides.length > 0 && (
                 <span className="font-mono-tech rounded border border-white/25 bg-white/10 px-2 py-0.5 text-[10px] uppercase tracking-wider text-white/90">
                   {String(safeSlideIdx + 1).padStart(2, "0")} /{" "}
@@ -181,29 +162,7 @@ export function MediaPreviewCard({
             </div>
 
             <div className="flex items-center gap-1.5">
-              {resolvedVideoSrc && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setStageMode((prev) => (prev === "player" ? "poster" : "player"))
-                    }
-                    className="rounded border border-white/25 bg-white/10 px-2.5 py-1 font-mono-tech text-[10.5px] font-medium text-white transition-colors hover:bg-white/20"
-                  >
-                    {stageMode === "player" ? "Detail Cover" : "Player Video"}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="expand-theater-btn"
-                    onClick={openFullVideoTheater}
-                    className="rounded bg-white px-2.5 py-1 font-mono-tech text-[10.5px] font-bold text-[#0D0D0F] transition-colors hover:bg-[#F6D5D9] active:scale-[0.96]"
-                  >
-                    Expand Theater ⤢
-                  </button>
-                </>
-              )}
-
-              {(resolvedImageSlides.length > 0 || (isPhotoOnly && resolvedThumbSrc)) && (
+              {(resolvedImageSlides.length > 0 || (isPhotoOnly && resolvedThumbSrc && !thumbFailed)) && (
                 <button
                   type="button"
                   data-testid="open-lightbox-btn"
@@ -216,26 +175,9 @@ export function MediaPreviewCard({
             </div>
           </div>
 
-          {/* Core Media Surface */}
-          <div className="relative aspect-video w-full overflow-hidden border border-white/15 bg-black">
-            {resolvedVideoSrc && stageMode === "player" ? (
-              <video
-                key={resolvedVideoSrc}
-                data-testid="inline-video-preview"
-                src={resolvedVideoSrc}
-                poster={resolvedThumbSrc ?? undefined}
-                controls
-                playsInline
-                preload="metadata"
-                onLoadedMetadata={(e) => {
-                  const d = e.currentTarget.duration;
-                  if (Number.isFinite(d) && d > 0) {
-                    setDetectedDuration(Math.round(d));
-                  }
-                }}
-                className="h-full w-full bg-black object-contain"
-              />
-            ) : resolvedImageSlides.length > 0 ? (
+          {/* Core Thumbnail / Carousel Surface */}
+          <div className="relative aspect-video w-full overflow-hidden border border-white/15 bg-[#121015]">
+            {resolvedImageSlides.length > 0 ? (
               <div className="relative h-full w-full">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -245,7 +187,7 @@ export function MediaPreviewCard({
                   alt={`${media.title} slide ${safeSlideIdx + 1}`}
                   referrerPolicy="no-referrer"
                   onClick={() => openPhotoLightbox(safeSlideIdx)}
-                  className="h-full w-full cursor-zoom-in object-contain bg-[#110F14]"
+                  className="h-full w-full cursor-zoom-in bg-[#110F14] object-contain"
                 />
                 {resolvedImageSlides.length > 1 && (
                   <>
@@ -277,44 +219,32 @@ export function MediaPreviewCard({
                 )}
               </div>
             ) : resolvedThumbSrc && !thumbFailed ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={resolvedThumbSrc}
-                alt={`Thumbnail ${media.title}`}
-                referrerPolicy="no-referrer"
-                onError={() => setThumbFailed(true)}
-                className="h-full w-full object-cover"
-              />
+              <>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  data-testid="inline-thumbnail-preview"
+                  src={resolvedThumbSrc}
+                  alt={`Thumbnail ${media.title}`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setThumbFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 to-transparent" />
+                <span className="font-mono-tech absolute bottom-2.5 right-2.5 bg-black/85 px-2 py-0.5 text-[11px] font-semibold text-white">
+                  {durationLabel}
+                </span>
+              </>
             ) : (
               <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#141118] px-5 text-center">
                 <span className="font-mono-tech border border-white/20 bg-white/5 px-2.5 py-0.5 text-[11px] uppercase tracking-widest text-white">
                   {PLATFORM_LABELS[media.platform]}
                 </span>
                 <span className="text-xs text-white/70">
-                  Pratinjau visual tidak tersedia dari sumber
+                  Thumbnail tidak tersedia dari sumber
                 </span>
               </div>
             )}
           </div>
-
-          {/* Optional Audio Player if source provides audio-only progressive preview */}
-          {resolvedAudioSrc && (
-            <div className="mt-3 rounded border border-white/15 bg-black/60 p-2.5">
-              <audio
-                data-testid="inline-audio-preview"
-                src={resolvedAudioSrc}
-                controls
-                preload="metadata"
-                onLoadedMetadata={(e) => {
-                  const d = e.currentTarget.duration;
-                  if (Number.isFinite(d) && d > 0) {
-                    setDetectedDuration(Math.round(d));
-                  }
-                }}
-                className="w-full"
-              />
-            </div>
-          )}
 
           {/* Horizontal Thumbnail Strip for Multi-Slide Carousels */}
           {resolvedImageSlides.length > 1 && (
@@ -353,13 +283,10 @@ export function MediaPreviewCard({
             </div>
           )}
 
-          {/* Stage Footer Readout / Fallback Note */}
+          {/* Stage Footer Readout */}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/15 pt-2.5 text-[11px]">
             <span className="font-mono-tech text-white/80">
-              {PLATFORM_LABELS[media.platform]} ·{" "}
-              {isPhotoOnly
-                ? `${media.photoCount ?? 1} SLIDE`
-                : formatBroadcastDuration(detectedDuration ?? media.durationSeconds)}
+              {PLATFORM_LABELS[media.platform]} · {durationLabel}
             </span>
             {preview?.note && (
               <span className="text-[11px] text-[#FFADC9]">{preview.note}</span>

@@ -69,10 +69,8 @@ export type PreviewKind = z.infer<typeof PreviewKindSchema>;
 export const InspectPreviewSchema = z.object({
   token: z.string().min(1),
   kind: PreviewKindSchema,
-  videoStreamUrl: z.string().optional(),
   thumbnailUrl: z.string().optional(),
   imageUrls: z.array(z.string()).optional(),
-  canSeek: z.boolean().optional(),
   note: z.string().optional(),
 });
 export type InspectPreview = z.infer<typeof InspectPreviewSchema>;
@@ -114,6 +112,7 @@ export const DownloadJobSchema = z.object({
   uploader: z.string().nullable(),
   durationSeconds: z.number().nonnegative().nullable(),
   thumbnail: z.string().min(1).nullable(),
+  thumbnailUrl: z.string().min(1).nullable().optional(),
   fileName: z.string().nullable(),
   fileSizeBytes: z.number().int().nonnegative().nullable(),
   errorMessage: z.string().nullable(),
@@ -135,6 +134,7 @@ export const JobProgressEventSchema = z.object({
   photoCount: z.number().int().nonnegative().nullable().optional(),
   title: z.string().nullable().optional(),
   thumbnail: z.string().min(1).nullable().optional(),
+  thumbnailUrl: z.string().min(1).nullable().optional(),
   durationSeconds: z.number().nonnegative().nullable().optional(),
   fileName: z.string().nullable().optional(),
   fileSizeBytes: z.number().int().nonnegative().nullable().optional(),

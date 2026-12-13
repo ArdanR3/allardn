@@ -8,7 +8,6 @@ import {
   cleanupStaleTempCookies,
   withTempCookieFile,
 } from "../../apps/api/src/media/cookiesResolver.js";
-import { buildPreviewMuxArgs } from "../../apps/api/src/media/previewMuxer.js";
 import {
   buildDownloadArgs,
   buildInspectArgs,
@@ -248,24 +247,6 @@ describe("YouTube PO Token (bgutil-ytdlp-pot-provider) config, extractor-args me
     expect(extractExtractorArgs(ytThumb)).toEqual([
       "youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416",
     ]);
-
-    const ytMux = buildPreviewMuxArgs({
-      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      platform: "youtube",
-      outputFilePath: "/tmp/preview.mp4",
-      ytPotProviderUrl: "http://bgutil-provider:4416/",
-    });
-    expect(extractExtractorArgs(ytMux)).toEqual([
-      "youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416",
-    ]);
-
-    const igMux = buildPreviewMuxArgs({
-      url: "https://www.instagram.com/reel/abc123/",
-      platform: "instagram",
-      outputFilePath: "/tmp/preview.mp4",
-      ytPotProviderUrl: "http://bgutil-provider:4416",
-    });
-    expect(extractExtractorArgs(igMux)).toEqual([]);
   });
 
   it("reports potProviderConfigured boolean on GET /api/health without leaking the provider URL", async () => {

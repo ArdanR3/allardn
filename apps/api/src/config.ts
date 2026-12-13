@@ -15,7 +15,6 @@ export interface ApiConfig {
   cookiesFilePath?: string;
   cookiesDir?: string;
   cookiesTempDir: string;
-  previewTempDir: string;
   ytPotProviderUrl?: string;
   youtubeProxyUrl?: string;
   ytDlpBin: string;
@@ -69,10 +68,6 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ? path.resolve(env.COOKIES_TEMP_DIR.trim())
     : path.join(os.tmpdir(), "allardn-cookies");
 
-  const previewTempDir = env.PREVIEW_TEMP_DIR?.trim()
-    ? path.resolve(env.PREVIEW_TEMP_DIR.trim())
-    : path.join(os.tmpdir(), "allardn-preview");
-
   const ytPotProviderUrl = parseOptionalHttpUrl(env.YT_POT_PROVIDER_URL);
   const youtubeProxyUrl = validateYoutubeProxyUrl(env.YOUTUBE_PROXY_URL);
 
@@ -89,7 +84,6 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     cookiesFilePath,
     cookiesDir,
     cookiesTempDir,
-    previewTempDir,
     ytPotProviderUrl,
     youtubeProxyUrl,
     ytDlpBin: env.YTDLP_BIN?.trim() || "yt-dlp",

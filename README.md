@@ -18,10 +18,10 @@
 
 ```mermaid
 flowchart LR
-  Web["Next.js 15 Broadcast Editorial UI (apps/web :3000)"] <-->|"REST + SSE + Range 206 Preview"| API["Fastify API (apps/api :4000)"]
+  Web["Next.js 15 Broadcast Editorial UI (apps/web :3000)"] <-->|"REST + SSE + Thumbnail Proxy"| API["Fastify API (apps/api :4000)"]
   Shared["@allardn/shared (Zod + 5-Platform Whitelist)"] -.-> Web
   Shared -.-> API
-  API --> Preview["Anti-SSRF Preview Proxy (TTL 15m, Range 206 + Images)"]
+  API --> Preview["Anti-SSRF Thumbnail & Carousel Proxy (/api/thumbnail & /api/preview/image)"]
   API --> Queue["Bounded Job Queue (Max 2 Concurrent, TTL 60m)"]
   Queue --> History["Atomic history.json (Docker Volume / OS Temp)"]
   Queue --> YtDlp["yt-dlp + curl-cffi (Video, Audio, Cover HD)"]
@@ -40,11 +40,11 @@ flowchart LR
 ```text
 allardn/
 ├── packages/shared/       # Skema Zod bersama (Video, Audio, Foto/Carousel) & URL whitelist 5 platform
-├── apps/api/              # Fastify REST + SSE + Anti-SSRF Preview Proxy (Range 206 & Images), yt-dlp + gallery-dl + FFmpeg
-├── apps/web/              # Next.js 15 Broadcast Editorial UI (Light/Obsidian switch, Crimson Rail, Diagonal Wipe, Showcase & Lightbox)
+├── apps/api/              # Fastify REST + SSE + Anti-SSRF Thumbnail/Carousel Proxy, yt-dlp + gallery-dl + FFmpeg
+├── apps/web/              # Next.js 15 Broadcast Editorial UI (Light/Obsidian switch, Crimson Rail, Diagonal Wipe, Thumbnail & Carousel Lightbox)
 ├── tests/
-│   ├── unit/              # 69 unit test Vitest (validator, YouTube proxy & redaction, cookieless android_vr fallback, temp-copy cookies, PO Token args, preview proxy, ZIP, CORS/URL, queue, API)
-│   └── e2e/               # 4 suite E2E deterministik Playwright (theme switch, showcase player, full video/lightbox preview, MP4/MP3/ZIP SSE)
+│   ├── unit/              # 66 unit test Vitest (validator, YouTube proxy & redaction, cookieless android_vr fallback, temp-copy cookies, PO Token args, thumbnail proxy, health probe cache, ZIP, CORS/URL, queue, API)
+│   └── e2e/               # 4 suite E2E deterministik Playwright (theme switch, showcase player, thumbnail/lightbox preview, non-sticky hover delete, MP4/MP3/ZIP SSE)
 ├── docs/screenshots/      # Tangkapan layar verifikasi desktop & mobile
 ├── docker-compose.yml     # Orkestrasi produksi dengan named volumes & healthcheck
 └── .github/workflows/ci.yml
@@ -109,10 +109,11 @@ Setelah container sehat, buka:
 - **Strict 5-Platform Hostname Whitelist (`@allardn/shared`):** Hanya mengizinkan protokol `https:` dan `http:` untuk daftar domain resmi 5 platform. Menolak kredensial (`user:pass@`), port kustom, IP mentah (`127.0.0.1`, `169.254.169.254`, `[::1]`), `localhost`, karakter kontrol, dan argumen diawali `-`.
 - **Anti-Command Injection:** Seluruh eksekusi `yt-dlp`, `gallery-dl`, dan `FFmpeg` dijalankan via `child_process.spawn(..., { shell: false })` dengan flag aman (`--no-playlist`, `--no-exec`, `--restrict-filenames`, `--range 1-30`) serta pemisah `--` tepat sebelum URL target.
 - **Smart Inspect Fallback & Auto-Packaging Foto/Carousel:** Saat URL berupa postingan foto atau carousel (misal TikTok `/photo/` atau post foto IG/X/FB), inspeksi otomatis beralih ke `gallery-dl --dump-json`. Hasil 1 foto dikirim langsung sebagai gambar (`.webp`/`.jpg`/`.png`), sedangkan carousel (>1 foto, batas `MAX_PHOTOS_PER_JOB=30`) otomatis dikemas ke 1 arsip `.zip` lintas-OS menggunakan `fflate`.
-- **Anti-SSRF Full Streaming, Thumbnail & On-Demand Mux Preview Proxy (`/api/preview/*`):** Token ephemeral 15 menit menyimpan target stream/gambar/thumbnail tervalidasi di memori tanpa menerima URL mentah dari client. Mendukung penerusan header `Range` (`206 Partial Content`), proxy thumbnail (`/api/preview/image/:token/thumb`) dengan fallback platform otomatis, serta on-demand DASH/HLS MP4 `faststart` muxer untuk Instagram Reels & YouTube (<=10 menit) dengan single-flight lock dan auto-cleanup 15 menit.
+- **Anti-SSRF Thumbnail & Carousel Image Proxy (`/api/thumbnail` & `/api/preview/image/*`):** Pratinjau cepat berbasis thumbnail gambar saja (dan galeri Lightbox untuk foto/carousel) dengan validasi DNS + redirect anti-SSRF serta fallback otomatis `https://i.ytimg.com/vi/<VIDEO_ID>/hqdefault.jpg` untuk tautan YouTube.
 - **Per-Platform Cookie Isolation & Read-Only Temp-Copy Guard:** Mendukung direktori `COOKIES_DIR` (`cookies/youtube.txt`, `cookies/tiktok.txt`, dll.) agar cookie YouTube tidak pernah bocor ke TikTok. Sebelum setiap proses `yt-dlp` atau `gallery-dl` dijalankan, file cookie sumber disalin ke file temporer terisolasi (`/tmp/allardn-cookies/<uuid>.txt`, mode `0600`) dan selalu dihapus di blok `finally` (ditambah *startup sweep* saat server menyala). File cookie asli tidak pernah rusak/ditimpa oleh worker paralel, sehingga Docker mount `./cookies:/app/cookies:ro` berjalan aman secara *read-only*.
 - **YouTube PO Token Sidecar (`bgutil-ytdlp-pot-provider:2.0.2`) & Fallback Tanpa Cookie (`android_vr`):** Docker Compose menyertakan sidecar internal `bgutil-provider` (`brainicism/bgutil-ytdlp-pot-provider:2.0.2`, `init: true`, `mem_limit: 256m`, hanya `expose: ["4416"]` tanpa publikasi port ke host) yang dipasangkan dengan plugin `bgutil-ytdlp-pot-provider==2.0.2` di container API. Saat `cookies/youtube.txt` gagal terkena bot-check atau sesi Google dirotasi, `ytDlpRunner` otomatis beralih ke fallback **tanpa `--cookies`** (`youtube:player_client=android_vr,mweb` dan `android_vr`) bersama PO Token dari `bgutil-provider`. Status dilaporkan lewat `potProviderConfigured` pada `GET /api/health`.
-- **Proxy Khusus YouTube (`YOUTUBE_PROXY_URL`) & Redaksi Kredensial:** Mendukung env opsional `YOUTUBE_PROXY_URL` (`http://`, `https://`, `socks5://`, `socks5h://`) yang **hanya** diterapkan pada trafik YouTube (`yt-dlp`, FFmpeg `-http_proxy` pada `previewMuxer` untuk skema HTTP/HTTPS, serta proxy stream/thumbnail domain YouTube & GoogleVideo). Platform lain (TikTok, Instagram, X, Facebook) tetap memakai koneksi langsung. Seluruh kredensial proxy (`user:pass`) otomatis disamarkan (`redactProxyCredentials`) dari log, error UI, dan API, sementara status aktif hanya diekspos sebagai boolean `youtubeProxyConfigured` di `GET /api/health`.
+- **Proxy Khusus YouTube (`YOUTUBE_PROXY_URL`) & Redaksi Kredensial:** Mendukung env opsional `YOUTUBE_PROXY_URL` (`http://`, `https://`, `socks5://`, `socks5h://`) yang **hanya** diterapkan pada trafik YouTube (`yt-dlp` dan proxy thumbnail domain YouTube & GoogleVideo). Platform lain (TikTok, Instagram, X, Facebook) tetap memakai koneksi langsung. Seluruh kredensial proxy (`user:pass`) otomatis disamarkan (`redactProxyCredentials`) dari log, error UI, dan API, sementara status aktif hanya diekspos sebagai boolean `youtubeProxyConfigured` di `GET /api/health`.
+- **Health Probe Biner Tahan VM 1 vCPU (`/api/health`):** Pengecekan versi `yt-dlp`, `gallery-dl`, dan `FFmpeg` menggunakan timeout 15 detik, cache memori TTL 5 menit dengan *single-flight lock*, mekanisme *stale-while-revalidate* saat VM sedang sibuk agar tidak muncul false-negative `Belum terpasang`, serta mendukung `?refresh=1` untuk cek ulang segar dari tombol UI.
 - **TikTok Impersonation & Shorts Normalization:** Normalisasi otomatis YouTube Shorts ke `/watch?v=`, dukungan `yt-dlp[default,curl-cffi]` (`--impersonate chrome`) untuk TikTok, serta prioritas codec H.264 (`avc1`) di Docker.
 - **Broadcast Editorial Motion UI (v3):** Tema default **Editorial Light** dengan tombol switch **Obsidian Dark** (`localStorage`), Permanent Crimson Left Rail, Crimson Overlay Drawer, Diagonal Vector Wipe (`prefers-reduced-motion` compliant), 5-Platform Tilted Showcase Carousel, Interactive Hover-Preview Queue Table, dan Bottom DAW Status Bar.
 - **Path Traversal Guard:** Pengiriman file (`GET /api/jobs/:id/file`) memvalidasi resolusi jalur ketat di dalam `DOWNLOADS_DIR`, memblokir `../`, pemisah subdirektori, dan null byte, serta mengirim `Content-Disposition: attachment` yang tersanitasi dan `X-Content-Type-Options: nosniff`.
@@ -171,7 +172,7 @@ services:
       YOUTUBE_PROXY_URL: socks5h://<host-proxy-tailscale>:1080
 ```
 
-- Hanya trafik YouTube (`yt-dlp`, `previewMuxer`, dan stream/thumbnail `youtube.com`/`googlevideo.com`/`ytimg.com`) yang melewati proxy; TikTok, Instagram, X, dan Facebook tetap langsung.
+- Hanya trafik YouTube (`yt-dlp` dan proxy thumbnail `youtube.com`/`googlevideo.com`/`ytimg.com`) yang melewati proxy; TikTok, Instagram, X, dan Facebook tetap langsung.
 - URL dengan skema di luar `http://`, `https://`, `socks5://`, `socks5h://` ditolak saat startup.
 - Kredensial `user:pass` tidak pernah muncul di log, error antrean, maupun respons `/api/health` (hanya menampilkan boolean `"youtubeProxyConfigured": true`).
 
@@ -188,9 +189,9 @@ docker compose build --no-cache api && docker compose up -d api
 
 ```text
 npm run typecheck   # TypeScript strict di packages/shared, apps/api, apps/web
-npm test            # 69 unit test Vitest (URL validator, YouTube proxy & redaction, cookieless android_vr, temp-copy cookies, PO Token args, preview proxy, queue, API)
+npm test            # 66 unit test Vitest (URL validator, YouTube proxy & redaction, cookieless android_vr, temp-copy cookies, PO Token args, thumbnail proxy, health probe cache, queue, API)
 npm run build       # Build shared, Fastify API, dan Next.js 15 standalone
-npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, video/lightbox/thumb proxy, MP4/MP3/ZIP SSE, 0 console error)
+npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, thumbnail/lightbox preview, non-sticky hover delete, MP4/MP3/ZIP SSE, 0 console error)
 ```
 
 ---

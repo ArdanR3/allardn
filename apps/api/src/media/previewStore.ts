@@ -2,14 +2,6 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import type { InspectPreview, Platform, PreviewKind } from "@allardn/shared";
-import type { PreviewMuxSource } from "./previewMuxer.js";
-
-export interface PreviewStreamTarget {
-  url: string;
-  headers: Record<string, string>;
-  mimeType: string;
-  canSeek: boolean;
-}
 
 export interface PreviewImageTarget {
   url: string;
@@ -20,8 +12,6 @@ export interface PreviewEntry {
   token: string;
   platform: Platform;
   kind: PreviewKind;
-  videoStream?: PreviewStreamTarget;
-  muxSource?: PreviewMuxSource;
   thumbnail?: PreviewImageTarget;
   images: PreviewImageTarget[];
   note?: string;
@@ -32,8 +22,6 @@ export interface PreviewEntry {
 export interface CreatePreviewInput {
   platform?: Platform;
   kind: PreviewKind;
-  videoStream?: PreviewStreamTarget;
-  muxSource?: PreviewMuxSource;
   thumbnail?: PreviewImageTarget;
   images?: PreviewImageTarget[];
   note?: string;
@@ -215,16 +203,6 @@ export class PreviewTokenStore {
     const nowMs = this.now();
     this.pruneExpired(nowMs);
 
-    let safeVideoStream: PreviewStreamTarget | undefined;
-    if (input.videoStream && isSafeUpstreamPreviewUrl(input.videoStream.url)) {
-      safeVideoStream = {
-        url: input.videoStream.url,
-        headers: sanitizeUpstreamHeaders(input.videoStream.headers),
-        mimeType: input.videoStream.mimeType || "video/mp4",
-        canSeek: Boolean(input.videoStream.canSeek),
-      };
-    }
-
     let safeThumbnail: PreviewImageTarget | undefined;
     if (input.thumbnail && isSafeUpstreamPreviewUrl(input.thumbnail.url)) {
       safeThumbnail = {
@@ -250,28 +228,19 @@ export class PreviewTokenStore {
       safeThumbnail = safeImages[0];
     }
 
-    const safeMuxSource =
-      input.muxSource && isSafeUpstreamPreviewUrl(input.muxSource.url)
-        ? input.muxSource
-        : undefined;
-
     let resolvedKind: PreviewKind = input.kind;
     if (resolvedKind === "video" || resolvedKind === "audio") {
-      if (!safeVideoStream && !safeMuxSource) {
-        resolvedKind = safeImages.length > 0 ? "images" : "none";
-      }
+      resolvedKind = safeImages.length > 0 ? "images" : "none";
     } else if (resolvedKind === "images" && safeImages.length === 0) {
       resolvedKind = "none";
     }
 
     const token = crypto.randomBytes(16).toString("hex");
-    const platform: Platform = input.platform ?? safeMuxSource?.platform ?? "youtube";
+    const platform: Platform = input.platform ?? "youtube";
     const entry: PreviewEntry = {
       token,
       platform,
       kind: resolvedKind,
-      videoStream: safeVideoStream,
-      muxSource: safeMuxSource,
       thumbnail: safeThumbnail,
       images: safeImages,
       note: input.note,
@@ -295,13 +264,10 @@ export class PreviewTokenStore {
     const preview: InspectPreview = {
       token: entry.token,
       kind: entry.kind,
-      thumbnailUrl: `/api/preview/image/${entry.token}/thumb?platform=${entry.platform}`,
+      thumbnailUrl: entry.thumbnail
+        ? `/api/preview/image/${entry.token}/thumb?platform=${entry.platform}`
+        : undefined,
     };
-
-    if ((entry.kind === "video" || entry.kind === "audio") && (entry.videoStream || entry.muxSource)) {
-      preview.videoStreamUrl = `/api/preview/stream/${entry.token}`;
-      preview.canSeek = entry.videoStream ? entry.videoStream.canSeek : true;
-    }
 
     if (entry.images.length > 0) {
       preview.imageUrls = entry.images.map(

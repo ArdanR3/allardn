@@ -146,10 +146,10 @@ export function AllArdnStudio() {
     submitValidationError ??
     (liveValidation && !liveValidation.valid ? liveValidation.error : null);
 
-  const loadHealth = useCallback(async () => {
+  const loadHealth = useCallback(async (refresh = false) => {
     setHealthLoading(true);
     try {
-      const data = await fetchHealth();
+      const data = await fetchHealth({ refresh });
       setHealth(data);
       setHealthError(null);
     } catch (err) {
@@ -215,6 +215,12 @@ export function AllArdnStudio() {
                   payload.photoCount !== undefined ? payload.photoCount : item.photoCount,
                 title: payload.title !== undefined ? payload.title : item.title,
                 thumbnail: payload.thumbnail !== undefined ? payload.thumbnail : item.thumbnail,
+                thumbnailUrl:
+                  payload.thumbnailUrl !== undefined
+                    ? payload.thumbnailUrl
+                    : payload.thumbnail !== undefined
+                      ? payload.thumbnail
+                      : item.thumbnailUrl,
                 durationSeconds:
                   payload.durationSeconds !== undefined
                     ? payload.durationSeconds
@@ -373,10 +379,17 @@ export function AllArdnStudio() {
     setSubmittingJob(true);
     try {
       const { job } = await createDownloadJob(inspectResult.normalizedUrl, format);
+      const bestThumb =
+        job.thumbnailUrl ??
+        job.thumbnail ??
+        inspectResult.thumbnail ??
+        inspectResult.preview?.thumbnailUrl ??
+        null;
       const enrichedJob: DownloadJob = {
         ...job,
         title: job.title ?? inspectResult.title,
-        thumbnail: job.thumbnail ?? inspectResult.preview?.thumbnailUrl ?? inspectResult.thumbnail,
+        thumbnail: bestThumb,
+        thumbnailUrl: bestThumb,
         durationSeconds: job.durationSeconds ?? inspectResult.durationSeconds,
       };
       setJobs((prev) => [enrichedJob, ...prev.filter((item) => item.id !== job.id)]);
@@ -466,7 +479,7 @@ export function AllArdnStudio() {
                   health={health}
                   loading={healthLoading}
                   error={healthError}
-                  onRefresh={() => void loadHealth()}
+                  onRefresh={() => void loadHealth(true)}
                 />
 
                 {/* Signature Floating Capsule Menu Trigger (Desktop) */}
@@ -502,7 +515,7 @@ export function AllArdnStudio() {
             <section id="capture" aria-label="Capture Workspace" className="scroll-mt-24">
               <div className="max-w-4xl">
                 <span className="inline-block bg-[var(--accent-blush-bg)] px-2.5 py-1 font-mono-tech text-[10px] font-semibold uppercase tracking-[0.11em] text-[var(--accent-blush-ink)] sm:px-3 sm:text-[11px] sm:tracking-[0.16em]">
-                  Self-Hosted · 5 Platforms · Full Preview
+                  Self-Hosted · 5 Platforms · Fast Archive
                 </span>
                 <h1 className="font-display mt-4 text-[40px] font-bold leading-[0.95] tracking-[-0.045em] text-[var(--ink-heading)] sm:text-[68px] lg:text-[84px]">
                   Arsip media lokal,
@@ -510,8 +523,8 @@ export function AllArdnStudio() {
                   <span className="text-[var(--accent-crimson)]">tanpa kompromi.</span>
                 </h1>
                 <p className="mt-4 max-w-2xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
-                  Pratinjau penuh video dengan seeking maupun galeri carousel sebelum mengunduh MP4,
-                  MP3, atau paket foto ZIP secara privat langsung di server Anda.
+                  Pratinjau thumbnail &amp; galeri carousel cepat sebelum mengunduh MP4, MP3, atau
+                  paket foto ZIP secara privat langsung di server Anda.
                 </p>
               </div>
 
@@ -636,13 +649,13 @@ export function AllArdnStudio() {
                           <strong className="text-[var(--ink-primary)]">
                             {PLATFORM_LABELS[detectedPlatform]}
                           </strong>{" "}
-                          — siap diperiksa &amp; pratinjau penuh
+                          — siap diperiksa &amp; unduh cepat
                         </span>
                       </p>
                     ) : (
                       <p id="url-helper-status" className="text-[var(--ink-muted)]">
-                        Mendukung streaming preview video (Range 206) serta galeri foto &amp;
-                        carousel sebelum unduh.
+                        Mendukung pratinjau thumbnail video serta galeri foto &amp; carousel
+                        sebelum unduhan cepat.
                       </p>
                     )}
                   </div>
@@ -679,16 +692,16 @@ export function AllArdnStudio() {
               <section
                 id="full-preview"
                 role="alert"
-                className="border border-[var(--status-err-border)] bg-[var(--status-err-bg)] p-5"
+                className="overflow-hidden border border-[var(--status-err-border)] bg-[var(--status-err-bg)] p-5"
               >
-                <h2 className="font-display text-base font-bold text-[var(--status-err-fg)]">
+                <h2 className="font-display break-words text-base font-bold text-[var(--status-err-fg)]">
                   {inspectError.title}
                 </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[var(--ink-primary)]">
+                <p className="mt-1 whitespace-normal break-words text-xs leading-relaxed text-[var(--ink-primary)]">
                   {inspectError.detail}
                 </p>
                 {inspectError.hint && (
-                  <p className="mt-2 font-mono-tech text-[11px] text-[var(--ink-secondary)]">
+                  <p className="mt-2 whitespace-normal break-words font-mono-tech text-[11px] text-[var(--ink-secondary)]">
                     Saran: {inspectError.hint}
                   </p>
                 )}
@@ -707,7 +720,7 @@ export function AllArdnStudio() {
             {queueError && (
               <div
                 role="alert"
-                className="border border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-4 py-3 text-xs font-medium text-[var(--status-err-fg)]"
+                className="overflow-hidden whitespace-normal break-words border border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-4 py-3 text-xs font-medium text-[var(--status-err-fg)]"
               >
                 {queueError}
               </div>
@@ -732,7 +745,7 @@ export function AllArdnStudio() {
               stats={stats}
               apiBaseDisplay={apiBaseDisplay}
               loading={healthLoading}
-              onRefresh={() => void loadHealth()}
+              onRefresh={() => void loadHealth(true)}
             />
           </main>
         </div>

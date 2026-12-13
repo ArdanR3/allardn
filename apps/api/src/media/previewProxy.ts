@@ -1,11 +1,8 @@
-import fs from "node:fs";
-import fsp from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { PlatformSchema, type Platform } from "@allardn/shared";
 import { getPlatformFallbackThumbPng } from "./platformFallbackThumb.js";
-import type { OnDemandPreviewMuxer } from "./previewMuxer.js";
 import {
   assertSafeUpstreamUrlWithDns,
   defaultDnsLookup,
@@ -24,7 +21,6 @@ export type PreviewFetchFn = typeof fetch;
 
 export interface PreviewProxyDeps {
   store: PreviewTokenStore;
-  muxer?: OnDemandPreviewMuxer;
   fetchFn?: PreviewFetchFn;
   youtubeProxyUrl?: string;
   youtubeProxyFetchFn?: PreviewFetchFn;
@@ -34,9 +30,7 @@ export interface PreviewProxyDeps {
   maxImageBytes?: number;
 }
 
-const VALID_RANGE_RE = /^bytes=(\d*-\d*)$/;
 const ALLOWED_IMAGE_MIME_RE = /^image\/(jpeg|jpg|png|webp|gif|avif)(?:\s*;.*)?$/i;
-const ALLOWED_MEDIA_MIME_RE = /^(video|audio)\/[a-z0-9.+-]+(?:\s*;.*)?$/i;
 
 const DEFAULT_THUMB_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
@@ -49,39 +43,31 @@ const PLATFORM_DEFAULT_REFERERS: Record<Platform, string> = {
   facebook: "https://www.facebook.com/",
 };
 
-export function sanitizeRangeHeader(raw: string | string[] | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!VALID_RANGE_RE.test(trimmed)) return null;
-  if (trimmed === "bytes=-") return null;
-  return trimmed;
-}
-
-export function parseByteRange(
-  rangeHeader: string,
-  totalSize: number
-): { start: number; end: number } | null {
-  const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
-  if (!match) return null;
-
-  const [, startStr, endStr] = match;
-  if (totalSize <= 0) return null;
-
-  if (startStr === "" && endStr) {
-    // Suffix byte range: bytes=-500
-    const suffixLength = Number.parseInt(endStr, 10);
-    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return null;
-    const start = Math.max(0, totalSize - suffixLength);
-    return { start, end: totalSize - 1 };
+function inferRefererFromUrl(rawUrl: string, explicitPlatform?: Platform | null): string {
+  if (explicitPlatform) {
+    return PLATFORM_DEFAULT_REFERERS[explicitPlatform];
   }
-
-  const start = Number.parseInt(startStr!, 10);
-  const end = endStr ? Math.min(totalSize - 1, Number.parseInt(endStr, 10)) : totalSize - 1;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= totalSize) {
-    return null;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (host.includes("ytimg") || host.includes("youtube") || host.includes("ggpht")) {
+      return PLATFORM_DEFAULT_REFERERS.youtube;
+    }
+    if (host.includes("tiktok") || host.includes("muscdn") || host.includes("byteoversea")) {
+      return PLATFORM_DEFAULT_REFERERS.tiktok;
+    }
+    if (host.includes("instagram") || host.includes("cdninstagram")) {
+      return PLATFORM_DEFAULT_REFERERS.instagram;
+    }
+    if (host.includes("twimg") || host.includes("twitter") || host.includes("x.com")) {
+      return PLATFORM_DEFAULT_REFERERS.x;
+    }
+    if (host.includes("fbcdn") || host.includes("facebook")) {
+      return PLATFORM_DEFAULT_REFERERS.facebook;
+    }
+  } catch {
+    // Fallback below
   }
-
-  return { start, end };
+  return PLATFORM_DEFAULT_REFERERS.youtube;
 }
 
 async function fetchWithValidatedRedirects(params: {
@@ -132,7 +118,7 @@ async function fetchWithValidatedRedirects(params: {
     currentUrl = new URL(location, safeUrl).toString();
   }
 
-  throw new Error("Gagal menyelesaikan upstream preview.");
+  throw new Error("Gagal menyelesaikan upstream thumbnail.");
 }
 
 function sendFallbackThumb(reply: FastifyReply, platform: Platform) {
@@ -157,106 +143,31 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
   const maxRedirects = deps.maxRedirects ?? 3;
   const maxImageBytes = deps.maxImageBytes ?? 25 * 1024 * 1024;
 
-  async function serveLocalMuxedFile(
-    filePath: string,
-    request: FastifyRequest,
+  /**
+   * Anti-SSRF direct thumbnail proxy (`GET /api/thumbnail?url=...&platform=...`).
+   * Validates DNS and every redirect hop, routes YouTube/GoogleVideo images via YOUTUBE_PROXY_URL
+   * when configured, and returns clean HTTP errors on failure so `<img onError>` works cleanly.
+   */
+  async function handleDirectThumbnail(
+    request: FastifyRequest<{
+      Querystring: { url?: string; platform?: string };
+    }>,
     reply: FastifyReply
   ) {
-    const stat = await fsp.stat(filePath);
-    const totalSize = stat.size;
-    const method = request.method === "HEAD" ? "HEAD" : "GET";
-
-    reply.header("Accept-Ranges", "bytes");
-    reply.header("Cache-Control", "private, max-age=300");
-    reply.header("X-Content-Type-Options", "nosniff");
-    reply.header("Cross-Origin-Resource-Policy", "cross-origin");
-
-    const safeRange = sanitizeRangeHeader(request.headers.range);
-    if (safeRange) {
-      const parsedRange = parseByteRange(safeRange, totalSize);
-      if (!parsedRange) {
-        reply.header("Content-Range", `bytes */${totalSize}`);
-        return reply.status(416).send({ error: "Rentang byte di luar ukuran video preview." });
-      }
-      const chunkLength = parsedRange.end - parsedRange.start + 1;
-      reply.header("Content-Type", "video/mp4");
-      reply.header("Content-Range", `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize}`);
-      reply.header("Content-Length", String(chunkLength));
-      if (method === "HEAD") {
-        return reply.status(206).send();
-      }
-      const stream = fs.createReadStream(filePath, {
-        start: parsedRange.start,
-        end: parsedRange.end,
-      });
-      return reply.status(206).send(stream);
+    const rawUrl = typeof request.query?.url === "string" ? request.query.url.trim() : "";
+    if (!rawUrl || rawUrl.length > 2048) {
+      return reply.status(400).send({ error: "Parameter URL thumbnail tidak valid." });
     }
 
-    reply.header("Content-Type", "video/mp4");
-    reply.header("Content-Length", String(totalSize));
-    if (method === "HEAD") {
-      return reply.status(200).send();
-    }
-    const stream = fs.createReadStream(filePath);
-    return reply.status(200).send(stream);
-  }
-
-  async function handleStream(
-    request: FastifyRequest<{ Params: { token: string } }>,
-    reply: FastifyReply
-  ) {
-    const { token } = request.params;
-    if (!isValidPreviewTokenFormat(token)) {
-      return reply.status(400).send({ error: "Token preview tidak valid." });
-    }
-
-    const entry = deps.store.get(token);
-    if (
-      !entry ||
-      (!entry.videoStream && !entry.muxSource) ||
-      (entry.kind !== "video" && entry.kind !== "audio")
-    ) {
-      return reply.status(404).send({
-        error: "Sesi preview tidak ditemukan atau sudah kedaluwarsa. Periksa ulang URL.",
-      });
-    }
-
-    // Path A: On-demand DASH/HLS local muxed MP4 with full Range 206 support
-    if (!entry.videoStream && entry.muxSource) {
-      if (!deps.muxer) {
-        return reply.status(503).send({
-          error: "Muxer preview on-demand tidak aktif pada server ini.",
-        });
-      }
-      try {
-        const muxedFilePath = await deps.muxer.ensureMuxedFile(token, entry.muxSource);
-        return await serveLocalMuxedFile(muxedFilePath, request, reply);
-      } catch (error) {
-        const message = redactProxyCredentials(
-          error instanceof Error ? error.message : "Gagal membangun preview MP4 on-demand.",
-          normalizedYoutubeProxy
-        );
-        return reply.status(502).send({ error: message });
-      }
-    }
-
-    // Path B: Direct progressive upstream streaming proxy with Range 206 support
-    const videoStream = entry.videoStream!;
-    const upstreamHeaders: Record<string, string> = {
-      "User-Agent": DEFAULT_THUMB_UA,
-      Referer: PLATFORM_DEFAULT_REFERERS[entry.platform],
-      ...videoStream.headers,
-    };
-
-    const safeRange = sanitizeRangeHeader(request.headers.range);
-    if (safeRange) {
-      upstreamHeaders["Range"] = safeRange;
-    }
+    const queryPlatformParsed = PlatformSchema.safeParse(request.query?.platform);
+    const explicitPlatform: Platform | null = queryPlatformParsed.success
+      ? queryPlatformParsed.data
+      : null;
 
     const controller = new AbortController();
     const connectTimer = setTimeout(() => {
       controller.abort();
-    }, connectTimeoutMs);
+    }, Math.min(connectTimeoutMs, 10_000));
 
     const onClientClose = () => {
       controller.abort();
@@ -264,11 +175,14 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
     request.raw.once("close", onClientClose);
 
     try {
-      const method = request.method === "HEAD" ? "HEAD" : "GET";
       const upstreamRes = await fetchWithValidatedRedirects({
-        initialUrl: videoStream.url,
-        method,
-        headers: upstreamHeaders,
+        initialUrl: rawUrl,
+        method: "GET",
+        headers: {
+          "User-Agent": DEFAULT_THUMB_UA,
+          Referer: inferRefererFromUrl(rawUrl, explicitPlatform),
+          Accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
+        },
         signal: controller.signal,
         fetchFn,
         youtubeProxyFetchFn,
@@ -278,39 +192,44 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
 
       clearTimeout(connectTimer);
 
-      if (upstreamRes.status !== 200 && upstreamRes.status !== 206) {
+      if (!upstreamRes.ok) {
         await upstreamRes.body?.cancel().catch(() => undefined);
-        const mappedStatus = upstreamRes.status === 416 ? 416 : 502;
-        return reply.status(mappedStatus).send({
-          error: `Stream preview upstream gagal diakses (HTTP ${upstreamRes.status}).`,
+        request.raw.off("close", onClientClose);
+        return reply.status(502).send({
+          error: `Gagal memuat thumbnail dari upstream (HTTP ${upstreamRes.status}).`,
         });
       }
 
       const rawContentType = upstreamRes.headers.get("content-type") ?? "";
-      const contentType = ALLOWED_MEDIA_MIME_RE.test(rawContentType)
-        ? rawContentType
-        : videoStream.mimeType;
+      if (!ALLOWED_IMAGE_MIME_RE.test(rawContentType)) {
+        await upstreamRes.body?.cancel().catch(() => undefined);
+        request.raw.off("close", onClientClose);
+        return reply.status(415).send({
+          error: "Respons thumbnail upstream bukan format gambar raster yang diizinkan.",
+        });
+      }
 
-      reply.header("Content-Type", contentType);
-      reply.header("Accept-Ranges", upstreamRes.headers.get("accept-ranges") || "bytes");
-      reply.header("Cache-Control", "private, max-age=300");
+      const contentLengthHeader = upstreamRes.headers.get("content-length");
+      if (contentLengthHeader && /^\d+$/.test(contentLengthHeader)) {
+        const bytes = Number.parseInt(contentLengthHeader, 10);
+        if (bytes > maxImageBytes) {
+          await upstreamRes.body?.cancel().catch(() => undefined);
+          request.raw.off("close", onClientClose);
+          return reply.status(413).send({
+            error: "Ukuran gambar thumbnail melebihi batas aman.",
+          });
+        }
+        reply.header("Content-Length", contentLengthHeader);
+      }
+
+      reply.header("Content-Type", rawContentType);
+      reply.header("Cache-Control", "private, max-age=900");
       reply.header("X-Content-Type-Options", "nosniff");
       reply.header("Cross-Origin-Resource-Policy", "cross-origin");
 
-      const contentLength = upstreamRes.headers.get("content-length");
-      if (contentLength && /^\d+$/.test(contentLength)) {
-        reply.header("Content-Length", contentLength);
-      }
-
-      const contentRange = upstreamRes.headers.get("content-range");
-      if (contentRange) {
-        reply.header("Content-Range", contentRange);
-      }
-
-      if (method === "HEAD" || !upstreamRes.body) {
-        await upstreamRes.body?.cancel().catch(() => undefined);
+      if (!upstreamRes.body) {
         request.raw.off("close", onClientClose);
-        return reply.status(upstreamRes.status).send();
+        return reply.status(200).send();
       }
 
       const nodeStream = Readable.fromWeb(
@@ -323,7 +242,7 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
         request.raw.off("close", onClientClose);
       });
 
-      return reply.status(upstreamRes.status).send(nodeStream);
+      return reply.status(200).send(nodeStream);
     } catch (error) {
       clearTimeout(connectTimer);
       request.raw.off("close", onClientClose);
@@ -331,10 +250,11 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
         return;
       }
       const message = redactProxyCredentials(
-        error instanceof Error ? error.message : "Gagal melakukan proxy stream preview.",
+        error instanceof Error ? error.message : "Gagal melakukan proxy thumbnail.",
         normalizedYoutubeProxy
       );
-      return reply.status(502).send({ error: message });
+      const isPolicyError = /anti-SSRF|IP privat|DNS/i.test(message);
+      return reply.status(isPolicyError ? 400 : 502).send({ error: message });
     }
   }
 
@@ -554,5 +474,5 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
     }
   }
 
-  return { handleStream, handleThumbnail, handleImage };
+  return { handleDirectThumbnail, handleThumbnail, handleImage };
 }

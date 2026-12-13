@@ -59,7 +59,7 @@ test.describe("AllArdn Studio v3 E2E", () => {
     const navDialog = page.getByRole("dialog", { name: /Navigasi AllArdn Studio/i });
     await expect(navDialog).toBeVisible();
     await expect(navDialog.getByRole("button", { name: /Capture/ })).toBeVisible();
-    await expect(navDialog.getByRole("button", { name: /Full Preview/ })).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: /Preview/ })).toBeVisible();
     await expect(navDialog.getByRole("button", { name: /Showcase/ })).toBeVisible();
     await expect(navDialog.getByRole("button", { name: /Queue & History/ })).toBeVisible();
     await expect(navDialog.getByRole("button", { name: /Engines/ })).toBeVisible();
@@ -128,7 +128,7 @@ test.describe("AllArdn Studio v3 E2E", () => {
     await expect(urlInput).toHaveValue("");
   });
 
-  test("completes deterministic Full Video Preview, Carousel Lightbox Zoom, and MP4/MP3/ZIP SSE download flow", async ({
+  test("completes deterministic Thumbnail Preview, Carousel Lightbox Zoom, MP4/MP3/ZIP SSE download flow, and non-sticky hover deletion", async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -155,23 +155,7 @@ test.describe("AllArdn Studio v3 E2E", () => {
         return;
       }
 
-      if (pathname.startsWith("/api/preview/stream/")) {
-        // Serve empty partial video metadata cleanly without error
-        await route.fulfill({
-          status: 206,
-          headers: {
-            ...CORS_HEADERS,
-            "content-type": "video/mp4",
-            "content-range": "bytes 0-3/4",
-            "accept-ranges": "bytes",
-            "cross-origin-resource-policy": "cross-origin",
-          },
-          body: Buffer.from([0x00, 0x00, 0x00, 0x18]),
-        });
-        return;
-      }
-
-      if (pathname.startsWith("/api/preview/image/")) {
+      if (pathname === "/api/thumbnail" || pathname.startsWith("/api/preview/image/")) {
         await route.fulfill({
           status: 200,
           headers: {
@@ -236,7 +220,7 @@ test.describe("AllArdn Studio v3 E2E", () => {
             title: "AllArdn Deterministic E2E Sample",
             uploader: "AllArdn QA",
             durationSeconds: 325,
-            thumbnail: `/api/preview/image/${vidTok}/thumb?platform=youtube`,
+            thumbnail: "https://i.ytimg.com/vi/e2eSample01/hqdefault.jpg",
             availableFormats: [
               { format: "mp4_best", label: "MP4 Best", container: "mp4", qualityLabel: "Best" },
               { format: "mp4_1080", label: "MP4 1080p", container: "mp4", qualityLabel: "1080p" },
@@ -253,10 +237,8 @@ test.describe("AllArdn Studio v3 E2E", () => {
             ],
             preview: {
               token: vidTok,
-              kind: "video",
-              videoStreamUrl: `/api/preview/stream/${vidTok}`,
+              kind: "none",
               thumbnailUrl: `/api/preview/image/${vidTok}/thumb?platform=youtube`,
-              canSeek: true,
             },
           }),
         });
@@ -268,6 +250,9 @@ test.describe("AllArdn Studio v3 E2E", () => {
         counter += 1;
         const jobId = `00000000-0000-4000-8000-00000000000${counter}`;
         const isCarousel = body.url.includes("instagram.com/p/");
+        const thumbUrl = isCarousel
+          ? "/api/preview/image/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/thumb?platform=instagram"
+          : "https://i.ytimg.com/vi/e2eSample01/hqdefault.jpg";
         const job: DownloadJob = {
           id: jobId,
           url: body.url,
@@ -283,9 +268,8 @@ test.describe("AllArdn Studio v3 E2E", () => {
           title: isCarousel ? "Studio Polaroid Carousel Set" : "AllArdn Deterministic E2E Sample",
           uploader: isCarousel ? "ardan_visuals" : "AllArdn QA",
           durationSeconds: isCarousel ? null : 325,
-          thumbnail: isCarousel
-            ? "/api/preview/image/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/thumb?platform=instagram"
-            : "/api/preview/image/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/thumb?platform=youtube",
+          thumbnail: thumbUrl,
+          thumbnailUrl: thumbUrl,
           fileName: null,
           fileSizeBytes: null,
           errorMessage: null,
@@ -414,38 +398,43 @@ test.describe("AllArdn Studio v3 E2E", () => {
 
     await page.goto("/", { waitUntil: "networkidle" });
 
-    // 1) Inspect YouTube Video -> Full inline <video> preview + Expand Theater -> MP4 720p & MP3 192k
+    // 1) Inspect YouTube Video -> Clean Thumbnail-Only Preview (NO inline <video> player) -> MP4 720p & MP3 192k
     await page.locator("#allardn-url-input").fill("https://www.youtube.com/watch?v=e2eSample01");
     await page.getByRole("button", { name: "Periksa Media" }).click();
     await expect(page.getByText("AllArdn Deterministic E2E Sample")).toBeVisible();
-    await expect(page.getByText(/00:00 \/ 05:25/)).toBeVisible();
+    await expect(page.locator("#full-preview")).toContainText("05:25");
 
-    const inlineVideo = page.getByTestId("inline-video-preview");
-    await expect(inlineVideo).toBeVisible();
-    await expect(inlineVideo).toHaveAttribute(
+    const inlineThumb = page.getByTestId("inline-thumbnail-preview");
+    await expect(inlineThumb).toBeVisible();
+    await expect(inlineThumb).toHaveAttribute(
       "src",
-      "http://localhost:4000/api/preview/stream/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      /http:\/\/localhost:4000\/api\/thumbnail\?url=.*i\.ytimg\.com/
     );
-
-    await page.getByTestId("expand-theater-btn").click();
-    const videoModal = page.getByTestId("media-theater-modal");
-    await expect(videoModal).toBeVisible({ timeout: 5000 });
-    await videoModal.getByRole("button", { name: /Tutup/ }).click();
-    await expect(videoModal).toHaveCount(0, { timeout: 5000 });
+    await expect(page.locator("#full-preview video")).toHaveCount(0);
 
     await page.getByRole("radio", { name: /720p/ }).click();
     await page.getByRole("button", { name: /Mulai Unduh/ }).click();
     await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(1);
     await expect(page.getByText("MP4 720p", { exact: true })).toBeVisible();
 
-    // Hover row in interactive table -> floating cursor thumbnail preview renders proxied /thumb image (not black box)
-    await page.locator('[data-testid^="queue-row-"]').first().hover();
+    // Hover row -> floating thumbnail preview renders proxied /api/thumbnail image,
+    // and clicking Hapus immediately clears the hover card (never stuck!)
+    const firstRow = page.locator('[data-testid^="queue-row-"]').first();
+    await firstRow.hover();
     const hoverCard = page.getByTestId("queue-hover-preview");
     await expect(hoverCard).toBeVisible();
     await expect(hoverCard.locator("img")).toHaveAttribute(
       "src",
-      /\/api\/preview\/image\/.*\/thumb/
+      /\/api\/thumbnail\?url=.*i\.ytimg\.com/
     );
+
+    await firstRow.getByRole("button", { name: "Hapus" }).click();
+    await expect(hoverCard).toHaveCount(0);
+    await expect(page.getByText("Belum ada tugas di antrean")).toBeVisible();
+
+    // Re-add MP4 720p + MP3 192k for full multi-item archive flow
+    await page.getByRole("button", { name: /Mulai Unduh/ }).click();
+    await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(1);
 
     await page.getByRole("tab", { name: "Audio (MP3)" }).click();
     await page.getByRole("radio", { name: /192 kbps/ }).click();
@@ -482,9 +471,10 @@ test.describe("AllArdn Studio v3 E2E", () => {
     await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(3);
     await expect(page.getByText("ZIP JPG", { exact: true })).toBeVisible();
 
-    // 3) Delete all 3 jobs and confirm clean empty state
+    // 3) Delete all 3 jobs and confirm hover card never sticks + clean empty state
     for (let remaining = 2; remaining >= 0; remaining -= 1) {
       await page.getByRole("button", { name: "Hapus" }).first().click();
+      await expect(page.getByTestId("queue-hover-preview")).toHaveCount(0);
       await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(remaining);
     }
     await expect(page.getByText("Belum ada tugas di antrean")).toBeVisible();

@@ -2,7 +2,6 @@ import "dotenv/config";
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
 import { cleanupStaleTempCookies } from "./media/cookiesResolver.js";
-import { OnDemandPreviewMuxer } from "./media/previewMuxer.js";
 import { PreviewTokenStore } from "./media/previewStore.js";
 import { YtDlpMediaEngine } from "./media/ytDlpRunner.js";
 import { JobQueueManager } from "./queue/jobQueue.js";
@@ -13,22 +12,9 @@ async function main(): Promise<void> {
   // Sweep any leftover temp cookie files from a prior sudden crash
   await cleanupStaleTempCookies(config.cookiesTempDir);
 
-  const previewMuxer = new OnDemandPreviewMuxer({
-    previewTempDir: config.previewTempDir,
-    cookiesTempDir: config.cookiesTempDir,
-    ytDlpBin: config.ytDlpBin,
-    ytPotProviderUrl: config.ytPotProviderUrl,
-    youtubeProxyUrl: config.youtubeProxyUrl,
-    ttlMs: 15 * 60 * 1000,
-  });
-  previewMuxer.startCleanupTimer();
-
   const previewStore = new PreviewTokenStore({
     ttlMs: 15 * 60 * 1000,
     maxEntries: 200,
-    onEvict: (token) => {
-      void previewMuxer.cleanupFile(token);
-    },
   });
   previewStore.startCleanupTimer();
 
@@ -69,14 +55,12 @@ async function main(): Promise<void> {
     engine,
     queue,
     previewStore,
-    previewMuxer,
     logger: true,
   });
 
   const shutdown = async (signal: string) => {
     app.log.info(`Received ${signal}, shutting down AllArdn API...`);
     previewStore.stopCleanupTimer();
-    previewMuxer.stopCleanupTimer();
     previewStore.clear();
     await queue.shutdown();
     await cleanupStaleTempCookies(config.cookiesTempDir);
@@ -89,7 +73,7 @@ async function main(): Promise<void> {
 
   await app.listen({ host: config.host, port: config.port });
   app.log.info(
-    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir}, preview=${config.previewTempDir}, potProvider=${Boolean(config.ytPotProviderUrl)}, youtubeProxy=${Boolean(config.youtubeProxyUrl)})`
+    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir}, potProvider=${Boolean(config.ytPotProviderUrl)}, youtubeProxy=${Boolean(config.youtubeProxyUrl)})`
   );
 }
 

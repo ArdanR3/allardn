@@ -17,7 +17,7 @@ interface StudioMenuOverlayProps {
 
 const NAV_ITEMS = [
   { id: "capture", label: "Capture", index: "01" },
-  { id: "full-preview", label: "Full Preview", index: "02" },
+  { id: "full-preview", label: "Preview", index: "02" },
   { id: "showcase", label: "Showcase", index: "03" },
   { id: "queue", label: "Queue & History", index: "04" },
   { id: "engines", label: "Engines", index: "05" },

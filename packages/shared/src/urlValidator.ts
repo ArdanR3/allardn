@@ -159,3 +159,55 @@ export function validateMediaUrl(rawUrl: string): UrlValidationResult {
     normalizedUrl,
   };
 }
+
+const YOUTUBE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+/**
+ * Extracts a canonical 11-character YouTube Video ID from watch, youtu.be, shorts,
+ * live, or embed URLs. Returns null for non-YouTube or non-video URLs.
+ */
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (host === "youtu.be") {
+    const id = parsed.pathname.replace(/^\/+/, "").split("/")[0] ?? "";
+    return YOUTUBE_VIDEO_ID_RE.test(id) ? id : null;
+  }
+
+  if (
+    host === "youtube.com" ||
+    host === "www.youtube.com" ||
+    host === "m.youtube.com" ||
+    host === "music.youtube.com"
+  ) {
+    const vParam = parsed.searchParams.get("v")?.trim() ?? "";
+    if (YOUTUBE_VIDEO_ID_RE.test(vParam)) {
+      return vParam;
+    }
+
+    const pathMatch = parsed.pathname.match(
+      /^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?:\/.*)?$/
+    );
+    if (pathMatch?.[1]) {
+      return pathMatch[1];
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns the direct `https://i.ytimg.com/vi/<VIDEO_ID>/hqdefault.jpg` fallback URL
+ * for any recognizable YouTube video/Shorts URL.
+ */
+export function getYouTubeFallbackThumbnailUrl(rawUrl: string): string | null {
+  const videoId = extractYouTubeVideoId(rawUrl);
+  return videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null;
+}

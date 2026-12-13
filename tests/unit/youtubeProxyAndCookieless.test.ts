@@ -8,7 +8,6 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../apps/api/src/app.js";
 import { loadApiConfig } from "../../apps/api/src/config.js";
-import { buildPreviewMuxArgs } from "../../apps/api/src/media/previewMuxer.js";
 import { PreviewTokenStore } from "../../apps/api/src/media/previewStore.js";
 import {
   createProxyFetch,
@@ -142,7 +141,7 @@ describe("YOUTUBE_PROXY_URL validation & credential redaction", () => {
   });
 });
 
-describe("YouTube-only --proxy routing across ytDlpArgs, previewMuxer, and previewProxy", () => {
+describe("YouTube-only --proxy routing across ytDlpArgs and /api/thumbnail proxy", () => {
   const httpProxy = "http://proxyuser:proxypass@res.example.com:8080";
   const socksProxy = "socks5h://proxyuser:proxypass@res.example.com:1080";
 
@@ -195,41 +194,7 @@ describe("YouTube-only --proxy routing across ytDlpArgs, previewMuxer, and previ
     }
   });
 
-  it("configures previewMuxer with --proxy and FFmpeg -http_proxy for HTTP/HTTPS proxy on YouTube only", () => {
-    const ytHttpMux = buildPreviewMuxArgs({
-      url: "https://youtube.com/shorts/fXcU_mNnGlw",
-      platform: "youtube",
-      outputFilePath: "/tmp/p.mp4",
-      youtubeProxyUrl: httpProxy,
-      ytPotProviderUrl: "http://bgutil-provider:4416",
-    });
-    expect(extractFlagValues(ytHttpMux, "--proxy")).toEqual([httpProxy]);
-    expect(extractFlagValues(ytHttpMux, "--downloader-args")).toEqual([
-      `ffmpeg_i:-http_proxy ${httpProxy}`,
-    ]);
-
-    // SOCKS5 proxy uses yt-dlp --proxy without FFmpeg -http_proxy (HTTP/HTTPS only)
-    const ytSocksMux = buildPreviewMuxArgs({
-      url: "https://www.youtube.com/watch?v=fXcU_mNnGlw",
-      platform: "youtube",
-      outputFilePath: "/tmp/p.mp4",
-      youtubeProxyUrl: socksProxy,
-    });
-    expect(extractFlagValues(ytSocksMux, "--proxy")).toEqual([socksProxy]);
-    expect(ytSocksMux).not.toContain("--downloader-args");
-
-    // Instagram mux never gets --proxy or -http_proxy
-    const igMux = buildPreviewMuxArgs({
-      url: "https://www.instagram.com/reel/abc/",
-      platform: "instagram",
-      outputFilePath: "/tmp/p.mp4",
-      youtubeProxyUrl: httpProxy,
-    });
-    expect(igMux).not.toContain("--proxy");
-    expect(igMux).not.toContain("--downloader-args");
-  });
-
-  it("routes YouTube/GoogleVideo preview proxy fetches through youtubeProxyFetchFn while keeping other CDNs direct", async () => {
+  it("routes YouTube/ytimg /api/thumbnail fetches through youtubeProxyFetchFn while keeping other CDNs direct", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "allardn-preview-yt-proxy-"));
     try {
       const directCalls: string[] = [];
@@ -268,51 +233,23 @@ describe("YouTube-only --proxy routing across ytDlpArgs, previewMuxer, and previ
       });
       await queue.init();
 
-      const ytPreview = previewStore.register({
-        platform: "youtube",
-        kind: "video",
-        videoStream: {
-          url: "https://rr1---sn.googlevideo.com/videoplayback?id=1",
-          mimeType: "video/mp4",
-          headers: {},
-        },
-        thumbnail: {
-          url: "https://i.ytimg.com/vi/abc/hqdefault.jpg",
-          headers: {},
-        },
-      });
-      const tiktokPreview = previewStore.register({
-        platform: "tiktok",
-        kind: "video",
-        videoStream: {
-          url: "https://v16.tiktokcdn.com/clip.mp4",
-          mimeType: "video/mp4",
-          headers: {},
-        },
-      });
+      const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
 
       const directFetch: typeof fetch = async (input) => {
         const u = typeof input === "string" ? input : input.toString();
         directCalls.push(u);
-        return new Response(Buffer.from("DIRECT-MP4"), {
+        return new Response(jpg, {
           status: 200,
-          headers: { "content-type": "video/mp4", "content-length": "10" },
+          headers: { "content-type": "image/jpeg", "content-length": String(jpg.length) },
         });
       };
 
       const ytProxyFetch: typeof fetch = async (input) => {
         const u = typeof input === "string" ? input : input.toString();
         proxyCalls.push(u);
-        if (u.includes("ytimg.com")) {
-          const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
-          return new Response(jpg, {
-            status: 200,
-            headers: { "content-type": "image/jpeg", "content-length": String(jpg.length) },
-          });
-        }
-        return new Response(Buffer.from("PROXIED-YT"), {
+        return new Response(jpg, {
           status: 200,
-          headers: { "content-type": "video/mp4", "content-length": "10" },
+          headers: { "content-type": "image/jpeg", "content-length": String(jpg.length) },
         });
       };
 
@@ -326,23 +263,22 @@ describe("YouTube-only --proxy routing across ytDlpArgs, previewMuxer, and previ
         previewDnsLookup: async () => ["93.184.216.34"],
       });
 
-      const ytStreamRes = await app.inject({ method: "GET", url: ytPreview.videoStreamUrl! });
-      expect(ytStreamRes.statusCode).toBe(200);
-      expect(ytStreamRes.body).toBe("PROXIED-YT");
-
-      const ytThumbRes = await app.inject({ method: "GET", url: ytPreview.thumbnailUrl! });
+      const ytThumbRes = await app.inject({
+        method: "GET",
+        url: `/api/thumbnail?url=${encodeURIComponent("https://i.ytimg.com/vi/abc/hqdefault.jpg")}&platform=youtube`,
+      });
       expect(ytThumbRes.statusCode).toBe(200);
       expect(ytThumbRes.headers["content-type"]).toBe("image/jpeg");
 
-      const tiktokStreamRes = await app.inject({ method: "GET", url: tiktokPreview.videoStreamUrl! });
-      expect(tiktokStreamRes.statusCode).toBe(200);
-      expect(tiktokStreamRes.body).toBe("DIRECT-MP4");
+      const tiktokThumbRes = await app.inject({
+        method: "GET",
+        url: `/api/thumbnail?url=${encodeURIComponent("https://v16.tiktokcdn.com/cover.jpg")}&platform=tiktok`,
+      });
+      expect(tiktokThumbRes.statusCode).toBe(200);
+      expect(tiktokThumbRes.headers["content-type"]).toBe("image/jpeg");
 
-      expect(proxyCalls).toEqual([
-        "https://rr1---sn.googlevideo.com/videoplayback?id=1",
-        "https://i.ytimg.com/vi/abc/hqdefault.jpg",
-      ]);
-      expect(directCalls).toEqual(["https://v16.tiktokcdn.com/clip.mp4"]);
+      expect(proxyCalls).toEqual(["https://i.ytimg.com/vi/abc/hqdefault.jpg"]);
+      expect(directCalls).toEqual(["https://v16.tiktokcdn.com/cover.jpg"]);
 
       // Also verify /api/health reports youtubeProxyConfigured: true without leaking proxy URL or secrets
       const healthRes = await app.inject({ method: "GET", url: "/api/health" });

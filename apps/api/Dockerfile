@@ -47,9 +47,9 @@ RUN apt-get update \
 
 RUN groupadd --system appuser \
   && useradd --system --gid appuser --create-home appuser \
-  && mkdir -p /app/downloads /app/data /app/cookies /tmp/allardn-preview /tmp/allardn-cookies \
+  && mkdir -p /app/downloads /app/data /app/cookies /tmp/allardn-cookies \
   && chmod 700 /tmp/allardn-cookies \
-  && chown -R appuser:appuser /app /tmp/allardn-preview /tmp/allardn-cookies
+  && chown -R appuser:appuser /app /tmp/allardn-cookies
 
 COPY --from=builder --chown=appuser:appuser /app/package.json ./package.json
 COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
@@ -66,8 +66,7 @@ ENV NODE_ENV=production \
     DOWNLOADS_DIR=/app/downloads \
     DATA_DIR=/app/data \
     COOKIES_DIR=/app/cookies \
-    COOKIES_TEMP_DIR=/tmp/allardn-cookies \
-    PREVIEW_TEMP_DIR=/tmp/allardn-preview
+    COOKIES_TEMP_DIR=/tmp/allardn-cookies
 
 EXPOSE 4000
 
