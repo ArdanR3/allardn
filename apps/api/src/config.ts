@@ -55,3 +55,67 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     maxPhotosPerJob: parsePositiveInt(env.MAX_PHOTOS_PER_JOB, 30, 1, 100),
   };
 }
+
+function parseIpv4Octets(hostname: string): [number, number, number, number] | null {
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+}
+
+/**
+ * Checks whether an HTTP(S) origin targets port 3000 on a Tailscale CGNAT IP
+ * (100.64.0.0/10) or RFC1918 private LAN IP (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16).
+ */
+export function isPrivateOrTailscaleOrigin(origin: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  if (parsed.port !== "3000") return false;
+
+  const octets = parseIpv4Octets(parsed.hostname);
+  if (!octets) return false;
+  const [a, b] = octets;
+
+  // Tailscale CGNAT: 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  // Private LAN: 10.0.0.0/8
+  if (a === 10) return true;
+  // Private LAN: 172.16.0.0/12 (172.16.0.0 - 172.31.255.255)
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  // Private LAN: 192.168.0.0/16
+  if (a === 192 && b === 168) return true;
+
+  return false;
+}
+
+export function isAllowedCorsOrigin(
+  origin: string | undefined,
+  configuredCorsOrigin: string
+): boolean {
+  if (!origin) return true;
+  if (configuredCorsOrigin.trim() === "*") return true;
+
+  const explicitList = configuredCorsOrigin
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  if (explicitList.includes(origin)) {
+    return true;
+  }
+
+  return isPrivateOrTailscaleOrigin(origin);
+}

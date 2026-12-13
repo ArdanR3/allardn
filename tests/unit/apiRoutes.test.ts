@@ -109,7 +109,7 @@ describe("Fastify API endpoints & SSE", () => {
 
     const app = await buildApp({ config, engine, queue });
 
-    // 1. Health check & CORS headers for local frontend origin
+    // 1. Health check & CORS headers for local and Tailscale origins
     const healthRes = await app.inject({
       method: "GET",
       url: "/api/health",
@@ -120,6 +120,23 @@ describe("Fastify API endpoints & SSE", () => {
     expect(String(healthRes.headers["access-control-expose-headers"] ?? "")).toContain(
       "Content-Disposition"
     );
+
+    const tailscaleCorsRes = await app.inject({
+      method: "GET",
+      url: "/api/health",
+      headers: { origin: "http://100.88.12.34:3000" },
+    });
+    expect(tailscaleCorsRes.statusCode).toBe(200);
+    expect(tailscaleCorsRes.headers["access-control-allow-origin"]).toBe(
+      "http://100.88.12.34:3000"
+    );
+
+    const blockedCorsRes = await app.inject({
+      method: "GET",
+      url: "/api/health",
+      headers: { origin: "https://evil.example.com:3000" },
+    });
+    expect(blockedCorsRes.headers["access-control-allow-origin"]).toBeUndefined();
     const health = healthRes.json();
     expect(health.status).toBe("ok");
     expect(health.binaries.ytDlp.available).toBe(true);

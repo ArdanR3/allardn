@@ -7,10 +7,38 @@ import type {
 
 const DEFAULT_API_URL = "http://localhost:4000";
 
+export interface BrowserLocationLike {
+  protocol: string;
+  hostname: string;
+}
+
+export function resolveApiBaseUrl(
+  configuredUrl: string | undefined,
+  browserLocation?: BrowserLocationLike | null
+): string {
+  const trimmed = configuredUrl?.trim() ?? "";
+  if (trimmed.length > 0 && trimmed.toLowerCase() !== "auto") {
+    return trimmed.replace(/\/+$/, "");
+  }
+
+  if (browserLocation?.protocol && browserLocation?.hostname) {
+    const protocol =
+      browserLocation.protocol === "https:" ? "https:" : "http:";
+    const host = browserLocation.hostname.includes(":")
+      ? `[${browserLocation.hostname}]`
+      : browserLocation.hostname;
+    return `${protocol}//${host}:4000`;
+  }
+
+  return DEFAULT_API_URL;
+}
+
 export function getApiBaseUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
-  const base = configured && configured.length > 0 ? configured : DEFAULT_API_URL;
-  return base.replace(/\/+$/, "");
+  const loc =
+    typeof window !== "undefined" && window.location
+      ? { protocol: window.location.protocol, hostname: window.location.hostname }
+      : null;
+  return resolveApiBaseUrl(process.env.NEXT_PUBLIC_API_URL, loc);
 }
 
 export function getJobEventsUrl(jobId: string): string {

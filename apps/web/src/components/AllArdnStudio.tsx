@@ -60,6 +60,7 @@ export function AllArdnStudio() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeSection, setActiveSection] = useState("capture");
   const [timecode, setTimecode] = useState("TC --:--:--");
+  const [apiBaseDisplay, setApiBaseDisplay] = useState("http://localhost:4000");
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
@@ -86,8 +87,9 @@ export function AllArdnStudio() {
   const inputRef = useRef<HTMLInputElement>(null);
   const eventSourcesRef = useRef<Map<string, EventSource>>(new Map());
 
-  // Live broadcast clock hydrated cleanly on client (no SSR mismatch)
+  // Live broadcast clock & resolved client API endpoint hydrated cleanly on client (no SSR mismatch)
   useEffect(() => {
+    setApiBaseDisplay(getApiBaseUrl());
     const updateClock = () => setTimecode(formatClockTimecode(new Date()));
     updateClock();
     const timer = setInterval(updateClock, 1000);
@@ -741,7 +743,7 @@ export function AllArdnStudio() {
             <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--ink-secondary)] sm:px-6">
               <p>File sementara otomatis dibersihkan setiap 60 menit · 100% lokal di perangkat Anda</p>
               <p className="font-mono-tech text-[11px] text-[var(--ink-muted)]">
-                API: {getApiBaseUrl()}
+                API: {apiBaseDisplay}
               </p>
             </div>
           </footer>

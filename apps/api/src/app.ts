@@ -10,7 +10,7 @@ import {
   type HealthResponse,
   type JobProgressEvent,
 } from "@allardn/shared";
-import type { ApiConfig } from "./config.js";
+import { isAllowedCorsOrigin, type ApiConfig } from "./config.js";
 import type { MediaEngine } from "./media/ytDlpRunner.js";
 import type { JobQueueManager } from "./queue/jobQueue.js";
 
@@ -33,7 +33,9 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   });
 
   await app.register(cors, {
-    origin: config.corsOrigin === "*" ? true : config.corsOrigin.split(",").map((s) => s.trim()),
+    origin: (origin, callback) => {
+      callback(null, isAllowedCorsOrigin(origin, config.corsOrigin));
+    },
     methods: ["GET", "POST", "DELETE", "OPTIONS"],
     exposedHeaders: ["Content-Disposition", "Content-Length", "Content-Type"],
   });
@@ -138,7 +140,6 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     reply.hijack();
     const rawRes = reply.raw;
     const reqOrigin = request.headers.origin;
-    const allowedOrigins = config.corsOrigin.split(",").map((s) => s.trim());
 
     const headers: Record<string, string> = {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -147,9 +148,9 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       "X-Accel-Buffering": "no",
     };
 
-    if (config.corsOrigin === "*") {
+    if (config.corsOrigin.trim() === "*") {
       headers["Access-Control-Allow-Origin"] = "*";
-    } else if (reqOrigin && allowedOrigins.includes(reqOrigin)) {
+    } else if (reqOrigin && isAllowedCorsOrigin(reqOrigin, config.corsOrigin)) {
       headers["Access-Control-Allow-Origin"] = reqOrigin;
       headers["Vary"] = "Origin";
     }
