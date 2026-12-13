@@ -25,8 +25,8 @@ services:
       # Named Docker volumes keep temporary media & history.json outside Google Drive sync folders
       - allardn_downloads:/app/downloads
       - allardn_data:/app/data
-      # Optional read-only Netscape cookies.txt mount:
-      # - ./cookies.txt:/app/cookies.txt:ro
+      # Optional writable Netscape cookies.txt mount (writable so yt-dlp can refresh session tokens):
+      # - ./cookies.txt:/app/cookies.txt
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4000/api/health"]
       interval: 15s

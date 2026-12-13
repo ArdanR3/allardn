@@ -39,7 +39,7 @@ allardn/
 ├── apps/api/              # Fastify REST + SSE API, yt-dlp + gallery-dl + FFmpeg + fflate ZIP, Dockerfile
 ├── apps/web/              # Next.js 15 Broadcast Studio UI (standalone, Framer Motion, SSE), Dockerfile
 ├── tests/
-│   ├── unit/              # 27 unit test Vitest (validator, yt-dlp/gallery-dl args, ZIP packager, queue, API, UI)
+│   ├── unit/              # 33 unit test Vitest (validator, yt-dlp/gallery-dl args, ZIP packager, CORS/URL, queue, API, UI)
 │   └── e2e/               # Suite E2E deterministik Playwright (MP4, MP3, Carousel IMG/ZIP, Menu Overlay)
 ├── docs/screenshots/      # Tangkapan layar verifikasi desktop & mobile
 ├── docker-compose.yml     # Orkestrasi produksi dengan named volumes & healthcheck
@@ -111,23 +111,42 @@ Setelah container sehat, buka:
 
 ---
 
+## Self-Hosted Cloud Deployment (Docker + Tailscale)
+
+AllArdn siap dijalankan 24/7 di VPS Linux (seperti Azure VM `Standard_B1s`) di balik jaringan privat **Tailscale** tanpa membuka port aplikasi ke internet publik:
+
+1. Clone repositori di server lalu buat file lokal `docker-compose.override.yml` (otomatis diabaikan oleh `.gitignore` dan `.dockerignore`) bila ingin mengaktifkan `cookies.txt`:
+   ```yaml
+   services:
+     api:
+       environment:
+         COOKIES_FILE_PATH: /app/cookies.txt
+       volumes:
+         - ./cookies.txt:/app/cookies.txt
+   ```
+   *(Hindari suffix `:ro` pada mount `cookies.txt` agar `yt-dlp` dapat menyegarkan token sesi tanpa terkena galat `Read-only file system`.)*
+2. Jalankan stack produksi:
+   ```bash
+   docker compose up --build -d
+   ```
+3. Akses langsung dari perangkat lain di jaringan Tailscale Anda lewat:
+   ```text
+   http://<IP-TAILSCALE>:3000
+   ```
+   - Frontend otomatis mendeteksi host browser pada port `4000` (`NEXT_PUBLIC_API_URL` default kosong).
+   - Backend otomatis mengizinkan CORS & SSE dari rentang IP Tailscale (`100.64.0.0/10`) serta LAN privat (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) pada port `3000`.
+   - Image API sudah menanam `/etc/yt-dlp.conf` (`--js-runtimes node` dan `--remote-components ejs:github`) sehingga `yt-dlp` langsung memakai Node.js 22 di dalam container untuk memecahkan *challenge* YouTube tanpa konfigurasi tambahan.
+
+---
+
 ## Panduan Opsional: `cookies.txt` & Pembaruan Ekstraktor
 
 ### Mengunduh Konten Privat / Carousel / Berbatas Usia (Opsional)
-Beberapa konten (seperti Instagram Reels/Carousel privat atau video YouTube berbatas usia) membutuhkan sesi login. Anda dapat mengekspor cookie dalam format Netscape ke file lokal `cookies.txt` (diabaikan otomatis oleh `.gitignore` dan `.dockerignore`):
+Beberapa konten (seperti Instagram Reels/Carousel privat atau video YouTube berbatas usia) membutuhkan sesi login. Anda dapat mengekspor cookie dalam format Netscape ke file lokal `cookies.txt` (diabaikan otomatis oleh `.gitignore` dan `.dockerignore`), lalu memasangnya via `docker-compose.override.yml` seperti contoh di atas dan menjalankan:
 
-1. Simpan `cookies.txt` di root proyek.
-2. Buka komentar dua baris berikut pada `docker-compose.yml` di bawah layanan `api`:
-   ```yaml
-   environment:
-     COOKIES_FILE_PATH: /app/cookies.txt
-   volumes:
-     - ./cookies.txt:/app/cookies.txt:ro
-   ```
-3. Mulai ulang layanan API:
-   ```bash
-   docker compose up -d api
-   ```
+```bash
+docker compose up -d api
+```
 
 Flag `--cookies` hanya diteruskan ke `yt-dlp` atau `gallery-dl` jika `COOKIES_FILE_PATH` diset dan file benar-benar ada di disk.
 
@@ -144,7 +163,7 @@ docker compose build --no-cache api && docker compose up -d api
 
 ```bash
 npm run typecheck   # TypeScript strict di packages/shared, apps/api, apps/web
-npm test            # 27 unit test Vitest (URL validator, yt-dlp/gallery-dl args, ZIP packager, queue, API, UI)
+npm test            # 33 unit test Vitest (URL validator, yt-dlp/gallery-dl args, ZIP packager, CORS/URL, queue, API, UI)
 npm run build       # Build shared, Fastify API, dan Next.js 15 standalone
 npm run test:e2e    # Suite E2E deterministik Playwright (MP4, MP3, Carousel IMG/ZIP, Menu Overlay, 0 console error)
 ```

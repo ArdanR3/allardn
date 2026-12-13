@@ -30,7 +30,9 @@ RUN apt-get update \
   && chmod a+rx /usr/local/bin/yt-dlp \
   && python3 -m venv /opt/gallery-dl-venv \
   && /opt/gallery-dl-venv/bin/pip install --no-cache-dir --upgrade gallery-dl \
-  && ln -s /opt/gallery-dl-venv/bin/gallery-dl /usr/local/bin/gallery-dl
+  && ln -s /opt/gallery-dl-venv/bin/gallery-dl /usr/local/bin/gallery-dl \
+  && printf '%s\n' '--js-runtimes node' '--remote-components ejs:github' > /etc/yt-dlp.conf \
+  && chmod 644 /etc/yt-dlp.conf
 
 RUN groupadd --system appuser \
   && useradd --system --gid appuser --create-home appuser \

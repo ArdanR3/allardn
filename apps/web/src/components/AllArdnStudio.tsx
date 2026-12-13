@@ -721,10 +721,9 @@ export function AllArdnStudio() {
                     </p>
                     <p className="mt-1">
                       Simpan cookie format Netscape sebagai{" "}
-                      <code className="font-mono-tech text-white">cookies.txt</code> lalu aktifkan
-                      mount read-only dan{" "}
-                      <code className="font-mono-tech text-white">COOKIES_FILE_PATH</code> di{" "}
-                      <code className="font-mono-tech text-white">docker-compose.yml</code>.
+                      <code className="font-mono-tech text-white">cookies.txt</code> lalu pasang via{" "}
+                      <code className="font-mono-tech text-white">docker-compose.override.yml</code>{" "}
+                      dengan <code className="font-mono-tech text-white">COOKIES_FILE_PATH</code>.
                     </p>
                   </div>
                   <div>

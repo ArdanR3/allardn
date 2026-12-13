@@ -18,10 +18,13 @@ cookies.txt
 *.part
 *.ytdl
 
-# Environment secrets
+# Environment & private deployment secrets
 .env
 .env.*
 !.env.example
+docker-compose.override.yml
+*.pem
+*.key
 
 # Tests & logs
 coverage/
