@@ -12,6 +12,7 @@ downloads/
 data/
 cookies.txt
 *.mp4
+!apps/web/public/showcase/*.mp4
 *.mp3
 *.webm
 *.m4a
