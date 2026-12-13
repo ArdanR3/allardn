@@ -6,6 +6,7 @@ import {
   type MediaFormat,
   type Platform,
 } from "@allardn/shared";
+import { normalizeYoutubeProxyUrl } from "./proxySecurity.js";
 
 /**
  * Rewrites YouTube Shorts URLs (`/shorts/VIDEO_ID`) into standard `https://www.youtube.com/watch?v=VIDEO_ID`
@@ -88,6 +89,7 @@ export interface CookiesOptions {
   userAgent?: string;
   extractorArgs?: string[];
   ytPotProviderUrl?: string;
+  proxyUrl?: string;
 }
 
 export function normalizePotProviderUrl(raw: string | undefined): string | undefined {
@@ -180,6 +182,15 @@ function appendRuntimeOptions(
     args.push("--user-agent", options.userAgent.trim());
   }
 
+  // Route --proxy strictly for YouTube; all other platforms stay direct
+  const youtubeProxy =
+    effectivePlatform === "youtube"
+      ? normalizeYoutubeProxyUrl(options?.proxyUrl)
+      : undefined;
+  if (youtubeProxy) {
+    args.push("--proxy", youtubeProxy);
+  }
+
   const resolvedExtractorArgs = buildYtDlpExtractorArgs(
     effectivePlatform,
     options?.extractorArgs,
@@ -251,6 +262,7 @@ export function buildYtDlpThumbnailArgs(params: {
   userAgent?: string;
   extractorArgs?: string[];
   ytPotProviderUrl?: string;
+  proxyUrl?: string;
   cookiesFilePath?: string;
   cookiesFileExists?: (filePath: string) => boolean;
 }): string[] {

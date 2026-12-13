@@ -13,6 +13,12 @@ import {
   type DnsLookupFn,
   type PreviewTokenStore,
 } from "./previewStore.js";
+import {
+  createProxyFetch,
+  isYouTubeDomainUrl,
+  normalizeYoutubeProxyUrl,
+  redactProxyCredentials,
+} from "./proxySecurity.js";
 
 export type PreviewFetchFn = typeof fetch;
 
@@ -20,6 +26,8 @@ export interface PreviewProxyDeps {
   store: PreviewTokenStore;
   muxer?: OnDemandPreviewMuxer;
   fetchFn?: PreviewFetchFn;
+  youtubeProxyUrl?: string;
+  youtubeProxyFetchFn?: PreviewFetchFn;
   dnsLookup?: DnsLookupFn;
   connectTimeoutMs?: number;
   maxRedirects?: number;
@@ -82,6 +90,7 @@ async function fetchWithValidatedRedirects(params: {
   headers: Record<string, string>;
   signal: AbortSignal;
   fetchFn: PreviewFetchFn;
+  youtubeProxyFetchFn?: PreviewFetchFn;
   dnsLookup: DnsLookupFn;
   maxRedirects: number;
 }): Promise<Response> {
@@ -89,7 +98,13 @@ async function fetchWithValidatedRedirects(params: {
 
   for (let hop = 0; hop <= params.maxRedirects; hop += 1) {
     const safeUrl = await assertSafeUpstreamUrlWithDns(currentUrl, params.dnsLookup);
-    const response = await params.fetchFn(safeUrl.toString(), {
+    const targetString = safeUrl.toString();
+    const activeFetch =
+      params.youtubeProxyFetchFn && isYouTubeDomainUrl(targetString)
+        ? params.youtubeProxyFetchFn
+        : params.fetchFn;
+
+    const response = await activeFetch(targetString, {
       method: params.method,
       headers: params.headers,
       redirect: "manual",
@@ -133,6 +148,10 @@ function sendFallbackThumb(reply: FastifyReply, platform: Platform) {
 
 export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
   const fetchFn = deps.fetchFn ?? fetch;
+  const normalizedYoutubeProxy = normalizeYoutubeProxyUrl(deps.youtubeProxyUrl);
+  const youtubeProxyFetchFn =
+    deps.youtubeProxyFetchFn ??
+    (normalizedYoutubeProxy ? createProxyFetch(normalizedYoutubeProxy) : undefined);
   const dnsLookup = deps.dnsLookup ?? defaultDnsLookup;
   const connectTimeoutMs = deps.connectTimeoutMs ?? 15_000;
   const maxRedirects = deps.maxRedirects ?? 3;
@@ -213,8 +232,10 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
         const muxedFilePath = await deps.muxer.ensureMuxedFile(token, entry.muxSource);
         return await serveLocalMuxedFile(muxedFilePath, request, reply);
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "Gagal membangun preview MP4 on-demand.";
+        const message = redactProxyCredentials(
+          error instanceof Error ? error.message : "Gagal membangun preview MP4 on-demand.",
+          normalizedYoutubeProxy
+        );
         return reply.status(502).send({ error: message });
       }
     }
@@ -250,6 +271,7 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
         headers: upstreamHeaders,
         signal: controller.signal,
         fetchFn,
+        youtubeProxyFetchFn,
         dnsLookup,
         maxRedirects,
       });
@@ -308,8 +330,10 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
       if (controller.signal.aborted && request.raw.destroyed) {
         return;
       }
-      const message =
-        error instanceof Error ? error.message : "Gagal melakukan proxy stream preview.";
+      const message = redactProxyCredentials(
+        error instanceof Error ? error.message : "Gagal melakukan proxy stream preview.",
+        normalizedYoutubeProxy
+      );
       return reply.status(502).send({ error: message });
     }
   }
@@ -371,6 +395,7 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
         },
         signal: controller.signal,
         fetchFn,
+        youtubeProxyFetchFn,
         dnsLookup,
         maxRedirects,
       });
@@ -460,6 +485,7 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
         },
         signal: controller.signal,
         fetchFn,
+        youtubeProxyFetchFn,
         dnsLookup,
         maxRedirects,
       });
@@ -520,8 +546,10 @@ export function createPreviewProxyHandlers(deps: PreviewProxyDeps) {
       if (controller.signal.aborted && request.raw.destroyed) {
         return;
       }
-      const message =
-        error instanceof Error ? error.message : "Gagal melakukan proxy gambar preview.";
+      const message = redactProxyCredentials(
+        error instanceof Error ? error.message : "Gagal melakukan proxy gambar preview.",
+        normalizedYoutubeProxy
+      );
       return reply.status(502).send({ error: message });
     }
   }

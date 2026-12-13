@@ -6,6 +6,11 @@ import type { Platform } from "@allardn/shared";
 import { withTempCookieFile } from "./cookiesResolver.js";
 import { isValidPreviewTokenFormat } from "./previewStore.js";
 import {
+  isHttpProxyScheme,
+  normalizeYoutubeProxyUrl,
+  redactProxyCredentials,
+} from "./proxySecurity.js";
+import {
   buildYtDlpExtractorArgs,
   normalizePotProviderUrl,
   normalizeYouTubeShortsUrl,
@@ -19,6 +24,7 @@ export interface PreviewMuxSource {
   extractorArgs?: string[];
   userAgent?: string;
   ytPotProviderUrl?: string;
+  youtubeProxyUrl?: string;
 }
 
 export type PreviewMuxExecutor = (params: {
@@ -32,6 +38,7 @@ export interface OnDemandPreviewMuxerOptions {
   cookiesTempDir?: string;
   ytDlpBin?: string;
   ytPotProviderUrl?: string;
+  youtubeProxyUrl?: string;
   maxDurationSeconds?: number;
   muxTimeoutMs?: number;
   ttlMs?: number;
@@ -49,6 +56,7 @@ export function buildPreviewMuxArgs(params: {
   extractorArgs?: string[];
   userAgent?: string;
   ytPotProviderUrl?: string;
+  youtubeProxyUrl?: string;
 }): string[] {
   const targetUrl = normalizeYouTubeShortsUrl(params.url);
   const args: string[] = [
@@ -81,6 +89,18 @@ export function buildPreviewMuxArgs(params: {
     args.push("--user-agent", params.userAgent.trim());
   }
 
+  // Apply YouTube-only proxy to yt-dlp and, for HTTP/HTTPS proxy schemes, to FFmpeg input stream reading
+  const youtubeProxy =
+    params.platform === "youtube"
+      ? normalizeYoutubeProxyUrl(params.youtubeProxyUrl)
+      : undefined;
+  if (youtubeProxy) {
+    args.push("--proxy", youtubeProxy);
+    if (isHttpProxyScheme(youtubeProxy)) {
+      args.push("--downloader-args", `ffmpeg_i:-http_proxy ${youtubeProxy}`);
+    }
+  }
+
   const resolvedExtractorArgs = buildYtDlpExtractorArgs(
     params.platform,
     params.extractorArgs,
@@ -103,6 +123,7 @@ export class OnDemandPreviewMuxer {
   private readonly cookiesTempDir?: string;
   private readonly ytDlpBin: string;
   private readonly ytPotProviderUrl?: string;
+  private readonly youtubeProxyUrl?: string;
   private readonly maxDurationSeconds: number;
   private readonly muxTimeoutMs: number;
   private readonly ttlMs: number;
@@ -118,6 +139,7 @@ export class OnDemandPreviewMuxer {
     this.cookiesTempDir = options?.cookiesTempDir;
     this.ytDlpBin = options?.ytDlpBin?.trim() || "yt-dlp";
     this.ytPotProviderUrl = normalizePotProviderUrl(options?.ytPotProviderUrl);
+    this.youtubeProxyUrl = normalizeYoutubeProxyUrl(options?.youtubeProxyUrl);
     this.maxDurationSeconds =
       options?.maxDurationSeconds ?? MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS;
     this.muxTimeoutMs = options?.muxTimeoutMs ?? 75_000;
@@ -265,6 +287,7 @@ export class OnDemandPreviewMuxer {
     outputFilePath: string;
   }): Promise<void> {
     const potUrl = params.source.ytPotProviderUrl ?? this.ytPotProviderUrl;
+    const proxyUrl = params.source.youtubeProxyUrl ?? this.youtubeProxyUrl;
     return withTempCookieFile(
       params.source.cookiesFilePath,
       async (tempCookiePath) => {
@@ -276,6 +299,7 @@ export class OnDemandPreviewMuxer {
           extractorArgs: params.source.extractorArgs,
           userAgent: params.source.userAgent,
           ytPotProviderUrl: potUrl,
+          youtubeProxyUrl: proxyUrl,
         });
 
         await new Promise<void>((resolve, reject) => {
@@ -301,14 +325,23 @@ export class OnDemandPreviewMuxer {
           });
 
           child.on("error", (err) => {
-            finish(() => reject(new Error(`Gagal menjalankan yt-dlp muxer: ${err.message}`)));
+            finish(() =>
+              reject(
+                new Error(
+                  redactProxyCredentials(`Gagal menjalankan yt-dlp muxer: ${err.message}`, proxyUrl)
+                )
+              )
+            );
           });
 
           child.on("close", (code) => {
             if (code === 0) {
               finish(() => resolve());
             } else {
-              const reason = stderr.trim().split(/\r?\n/).pop() || `exit code ${code ?? "unknown"}`;
+              const reason = redactProxyCredentials(
+                stderr.trim().split(/\r?\n/).pop() || `exit code ${code ?? "unknown"}`,
+                proxyUrl
+              );
               finish(() => reject(new Error(`Muxing preview gagal: ${reason}`)));
             }
           });

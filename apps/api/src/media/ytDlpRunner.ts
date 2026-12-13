@@ -45,12 +45,14 @@ import {
   type PreviewStreamTarget,
   type PreviewTokenStore,
 } from "./previewStore.js";
+import { redactProxyCredentials } from "./proxySecurity.js";
 
 export interface MediaRuntimeOverrides {
   cookiesFilePath?: string;
   cookiesDir?: string;
   cookiesTempDir?: string;
   ytPotProviderUrl?: string;
+  youtubeProxyUrl?: string;
 }
 
 export interface InspectOptions extends MediaRuntimeOverrides {
@@ -144,40 +146,67 @@ const ROTATED_YOUTUBE_USER_AGENTS = [
 
 export interface YouTubeClientProfile {
   id: string;
+  useCookies: boolean;
   userAgent?: string;
   extractorArgs?: string[];
 }
 
-export const YOUTUBE_RETRY_PROFILES: readonly YouTubeClientProfile[] = [
-  { id: "default" },
+export const YOUTUBE_COOKIE_PROFILES: readonly YouTubeClientProfile[] = [
+  { id: "default", useCookies: true },
   {
     id: "mweb-web",
+    useCookies: true,
     userAgent: ROTATED_YOUTUBE_USER_AGENTS[0],
     extractorArgs: ["youtube:player_client=mweb,web"],
   },
   {
     id: "web-mweb",
+    useCookies: true,
     userAgent: ROTATED_YOUTUBE_USER_AGENTS[1],
     extractorArgs: ["youtube:player_client=web,mweb"],
   },
   {
     id: "tv-embedded",
+    useCookies: true,
     userAgent: ROTATED_YOUTUBE_USER_AGENTS[0],
     extractorArgs: ["youtube:player_client=tv_embedded,mweb"],
   },
 ];
 
+export const YOUTUBE_COOKIELESS_PROFILES: readonly YouTubeClientProfile[] = [
+  {
+    id: "android-vr-mweb-nocookie",
+    useCookies: false,
+    extractorArgs: ["youtube:player_client=android_vr,mweb"],
+  },
+  {
+    id: "android-vr-nocookie",
+    useCookies: false,
+    extractorArgs: ["youtube:player_client=android_vr"],
+  },
+];
+
+export const YOUTUBE_RETRY_PROFILES: readonly YouTubeClientProfile[] = [
+  ...YOUTUBE_COOKIE_PROFILES,
+  ...YOUTUBE_COOKIELESS_PROFILES,
+];
+
 /**
  * Extracts full, readable ERROR lines from yt-dlp / gallery-dl stderr output
- * instead of keeping only the very last line (which can drop the real ERROR line).
+ * instead of keeping only the very last line (which can drop the real ERROR line),
+ * and always redacts embedded proxy credentials.
  */
-export function extractYtDlpErrorMessage(stderr: string, fallback: string): string {
+export function extractYtDlpErrorMessage(
+  stderr: string,
+  fallback: string,
+  knownProxyUrl?: string
+): string {
   const lines = stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-  if (lines.length === 0) return fallback;
+  if (lines.length === 0) return redactProxyCredentials(fallback, knownProxyUrl);
 
   const errorLines: string[] = [];
   for (const line of lines) {
@@ -191,7 +220,8 @@ export function extractYtDlpErrorMessage(stderr: string, fallback: string): stri
       ? errorLines.join(" | ")
       : lines.slice(-2).join(" | ");
 
-  return combined.length > 800 ? `${combined.slice(0, 797)}...` : combined;
+  const redacted = redactProxyCredentials(combined, knownProxyUrl);
+  return redacted.length > 800 ? `${redacted.slice(0, 797)}...` : redacted;
 }
 
 /**
@@ -491,6 +521,7 @@ export class YtDlpMediaEngine implements MediaEngine {
   private readonly cookiesDir?: string;
   private readonly cookiesTempDir?: string;
   private readonly ytPotProviderUrl?: string;
+  private readonly youtubeProxyUrl?: string;
   private readonly inspectTimeoutMs: number;
   private readonly inspectCacheTtlMs: number;
   private readonly convertImage?: ConvertImageFn;
@@ -514,6 +545,7 @@ export class YtDlpMediaEngine implements MediaEngine {
     this.cookiesDir = options.cookiesDir;
     this.cookiesTempDir = options.cookiesTempDir;
     this.ytPotProviderUrl = options.ytPotProviderUrl;
+    this.youtubeProxyUrl = options.youtubeProxyUrl;
     this.inspectTimeoutMs = options.inspectTimeoutMs ?? 30_000;
     this.inspectCacheTtlMs = options.inspectCacheTtlMs ?? 120_000;
     this.convertImage = options.convertImage;
@@ -527,6 +559,7 @@ export class YtDlpMediaEngine implements MediaEngine {
       cookiesFilePath: overrides?.cookiesFilePath ?? this.cookiesFilePath,
       cookiesTempDir: overrides?.cookiesTempDir ?? this.cookiesTempDir,
       ytPotProviderUrl: overrides?.ytPotProviderUrl ?? this.ytPotProviderUrl,
+      youtubeProxyUrl: overrides?.youtubeProxyUrl ?? this.youtubeProxyUrl,
     };
   }
 
@@ -574,26 +607,41 @@ export class YtDlpMediaEngine implements MediaEngine {
     });
   }
 
-  private getOrderedYoutubeProfiles(targetUrl: string): YouTubeClientProfile[] {
+  private getOrderedYoutubeProfiles(
+    targetUrl: string,
+    hasCookies: boolean
+  ): YouTubeClientProfile[] {
+    const baseProfiles: YouTubeClientProfile[] = hasCookies
+      ? [...YOUTUBE_COOKIE_PROFILES, ...YOUTUBE_COOKIELESS_PROFILES]
+      : [
+          YOUTUBE_COOKIE_PROFILES[0]!,
+          ...YOUTUBE_COOKIELESS_PROFILES,
+          ...YOUTUBE_COOKIE_PROFILES.slice(1),
+        ];
+
     const remembered = this.preferredYoutubeProfiles.get(targetUrl);
     if (!remembered || remembered.expiresAt <= Date.now()) {
       if (remembered) this.preferredYoutubeProfiles.delete(targetUrl);
-      return [...YOUTUBE_RETRY_PROFILES];
+      return baseProfiles;
     }
-    const preferred = YOUTUBE_RETRY_PROFILES.find((p) => p.id === remembered.profileId);
-    if (!preferred) return [...YOUTUBE_RETRY_PROFILES];
-    return [preferred, ...YOUTUBE_RETRY_PROFILES.filter((p) => p.id !== preferred.id)];
+    const preferred = baseProfiles.find((p) => p.id === remembered.profileId);
+    if (!preferred) return baseProfiles;
+    return [preferred, ...baseProfiles.filter((p) => p.id !== preferred.id)];
   }
 
   private async executeWithYouTubeFallback<T>(params: {
     targetUrl: string;
     platformCookies?: string;
     ytPotProviderUrl?: string;
+    youtubeProxyUrl?: string;
     isCancelled?: () => boolean;
     onBeforeRetry?: () => Promise<void>;
     attempt: (profile: YouTubeClientProfile) => Promise<T>;
   }): Promise<{ value: T; profile: YouTubeClientProfile }> {
-    const profiles = this.getOrderedYoutubeProfiles(params.targetUrl);
+    const profiles = this.getOrderedYoutubeProfiles(
+      params.targetUrl,
+      Boolean(params.platformCookies)
+    );
     let lastError: unknown = null;
 
     for (let i = 0; i < profiles.length; i += 1) {
@@ -617,19 +665,23 @@ export class YtDlpMediaEngine implements MediaEngine {
         }
         const msg = err instanceof Error ? err.message : String(err);
         if (!YT_BOT_OR_CHALLENGE_RE.test(msg)) {
-          throw err;
+          throw new Error(redactProxyCredentials(msg, params.youtubeProxyUrl));
         }
       }
     }
 
-    const reason = lastError instanceof Error ? lastError.message : String(lastError);
+    const rawReason = lastError instanceof Error ? lastError.message : String(lastError);
+    const reason = redactProxyCredentials(rawReason, params.youtubeProxyUrl);
     const cookieHint = params.platformCookies
-      ? `File cookie (${path.basename(params.platformCookies)}) aktif tetapi mungkin perlu diekspor ulang.`
-      : "Pasang cookies/youtube.txt (COOKIES_DIR) untuk melewati verifikasi bot YouTube.";
+      ? `File cookie (${path.basename(params.platformCookies)}) dan fallback tanpa cookie (android_vr + PO Token) ditolak YouTube; perbarui youtube.txt`
+      : "Fallback tanpa cookie (android_vr + PO Token) ditolak YouTube; pasang cookies/youtube.txt (COOKIES_DIR)";
+    const proxyHint = params.youtubeProxyUrl
+      ? " atau periksa koneksi YOUTUBE_PROXY_URL."
+      : " atau atur YOUTUBE_PROXY_URL (proxy IP residensial/Tailscale) untuk melewati blokir IP datacenter.";
     const potHint = params.ytPotProviderUrl
       ? " Pastikan sidecar PO Token (bgutil-provider) sedang berjalan."
       : "";
-    throw new Error(`${reason} — ${cookieHint}${potHint}`);
+    throw new Error(`${reason} — ${cookieHint}${proxyHint}${potHint}`);
   }
 
   public async checkBinaries(): Promise<{
@@ -723,8 +775,15 @@ export class YtDlpMediaEngine implements MediaEngine {
             userAgent: opts.userAgent,
             extractorArgs: opts.extractorArgs,
             ytPotProviderUrl: runtime.ytPotProviderUrl,
+            proxyUrl: runtime.youtubeProxyUrl,
           });
-          return this.spawnCaptureStdout(this.ytDlpBin, args, this.inspectTimeoutMs, "yt-dlp");
+          return this.spawnCaptureStdout(
+            this.ytDlpBin,
+            args,
+            this.inspectTimeoutMs,
+            "yt-dlp",
+            runtime.youtubeProxyUrl
+          );
         },
         { tempDir: runtime.cookiesTempDir }
       );
@@ -763,15 +822,17 @@ export class YtDlpMediaEngine implements MediaEngine {
         targetUrl,
         platformCookies,
         ytPotProviderUrl: runtime.ytPotProviderUrl,
+        youtubeProxyUrl: runtime.youtubeProxyUrl,
         attempt: (profile) =>
           runInspectAttempt({
-            cookiesPath: platformCookies,
+            cookiesPath: profile.useCookies ? platformCookies : undefined,
             userAgent: profile.userAgent,
             extractorArgs: profile.extractorArgs,
           }),
       });
       stdout = outcome.value;
       activeYoutubeProfile = outcome.profile;
+      activeCookiesUsed = outcome.profile.useCookies ? platformCookies : undefined;
     } else {
       stdout = await runInspectAttempt({ cookiesPath: platformCookies });
     }
@@ -835,6 +896,7 @@ export class YtDlpMediaEngine implements MediaEngine {
                 extractorArgs: activeYoutubeProfile?.extractorArgs,
                 userAgent: activeYoutubeProfile?.userAgent,
                 ytPotProviderUrl: runtime.ytPotProviderUrl,
+                youtubeProxyUrl: runtime.youtubeProxyUrl,
               },
               thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
               note: "Stream DASH/HLS terpisah otomatis di-mux on-demand ke MP4 faststart saat diputar.",
@@ -924,7 +986,8 @@ export class YtDlpMediaEngine implements MediaEngine {
     bin: string,
     args: string[],
     timeoutMs: number,
-    label: string
+    label: string,
+    knownProxyUrl?: string
   ): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       let out = "";
@@ -955,7 +1018,11 @@ export class YtDlpMediaEngine implements MediaEngine {
 
       child.on("error", (error) => {
         finish(() =>
-          reject(new Error(`Gagal menjalankan ${label} (${bin}): ${error.message}`))
+          reject(
+            new Error(
+              redactProxyCredentials(`Gagal menjalankan ${label} (${bin}): ${error.message}`, knownProxyUrl)
+            )
+          )
         );
       });
 
@@ -963,7 +1030,11 @@ export class YtDlpMediaEngine implements MediaEngine {
         if (code === 0) {
           finish(() => resolve(out));
         } else {
-          const reason = extractYtDlpErrorMessage(err, `exit code ${code ?? "unknown"}`);
+          const reason = extractYtDlpErrorMessage(
+            err,
+            `exit code ${code ?? "unknown"}`,
+            knownProxyUrl
+          );
           finish(() => reject(new Error(`Gagal mengambil metadata media: ${reason}`)));
         }
       });
@@ -1024,8 +1095,10 @@ export class YtDlpMediaEngine implements MediaEngine {
         const targetPhotoUrl = normalizeYtDlpTargetUrl(params.url);
 
         const runPhotoAttempt = async (profile?: YouTubeClientProfile): Promise<void> => {
+          const attemptCookiePath =
+            profile && !profile.useCookies ? undefined : photoCookies;
           await withTempCookieFile(
-            photoCookies,
+            attemptCookiePath,
             async (tempCookiePath) => {
               if (cancelled) {
                 throw new Error("Job dibatalkan oleh pengguna.");
@@ -1047,6 +1120,7 @@ export class YtDlpMediaEngine implements MediaEngine {
                     userAgent: profile?.userAgent,
                     extractorArgs: profile?.extractorArgs,
                     ytPotProviderUrl: runtime.ytPotProviderUrl,
+                    proxyUrl: runtime.youtubeProxyUrl,
                   });
 
               await new Promise<void>((resolve, reject) => {
@@ -1110,7 +1184,8 @@ export class YtDlpMediaEngine implements MediaEngine {
                   if (code !== 0) {
                     const reason = extractYtDlpErrorMessage(
                       stderrFull,
-                      `${isPhotoPost ? "gallery-dl" : "yt-dlp"} berhenti dengan exit code ${code ?? "unknown"}.`
+                      `${isPhotoPost ? "gallery-dl" : "yt-dlp"} berhenti dengan exit code ${code ?? "unknown"}.`,
+                      runtime.youtubeProxyUrl
                     );
                     finish(() => reject(new Error(reason)));
                     return;
@@ -1128,6 +1203,7 @@ export class YtDlpMediaEngine implements MediaEngine {
             targetUrl: targetPhotoUrl,
             platformCookies: photoCookies,
             ytPotProviderUrl: runtime.ytPotProviderUrl,
+            youtubeProxyUrl: runtime.youtubeProxyUrl,
             isCancelled: () => cancelled || timedOut,
             attempt: (profile) => runPhotoAttempt(profile),
           });
@@ -1245,6 +1321,7 @@ export class YtDlpMediaEngine implements MediaEngine {
             userAgent: opts.userAgent,
             extractorArgs: opts.extractorArgs,
             ytPotProviderUrl: runtime.ytPotProviderUrl,
+            proxyUrl: runtime.youtubeProxyUrl,
           });
 
           return new Promise<DownloadResult>((resolve, reject) => {
@@ -1308,7 +1385,13 @@ export class YtDlpMediaEngine implements MediaEngine {
             });
 
             child.on("error", (error) => {
-              finish(() => reject(new Error(`Gagal menjalankan yt-dlp: ${error.message}`)));
+              finish(() =>
+                reject(
+                  new Error(
+                    redactProxyCredentials(`Gagal menjalankan yt-dlp: ${error.message}`, runtime.youtubeProxyUrl)
+                  )
+                )
+              );
             });
 
             child.on("close", async (code) => {
@@ -1325,7 +1408,8 @@ export class YtDlpMediaEngine implements MediaEngine {
               if (code !== 0) {
                 const reason = extractYtDlpErrorMessage(
                   stderrFull,
-                  `yt-dlp berhenti dengan exit code ${code ?? "unknown"}.`
+                  `yt-dlp berhenti dengan exit code ${code ?? "unknown"}.`,
+                  runtime.youtubeProxyUrl
                 );
                 finish(() => reject(new Error(reason)));
                 return;
@@ -1371,11 +1455,12 @@ export class YtDlpMediaEngine implements MediaEngine {
           targetUrl,
           platformCookies,
           ytPotProviderUrl: runtime.ytPotProviderUrl,
+          youtubeProxyUrl: runtime.youtubeProxyUrl,
           isCancelled: () => cancelled || timedOut,
           onBeforeRetry: cleanupAttemptArtifacts,
           attempt: (profile) =>
             runDownloadAttempt({
-              cookiesPath: platformCookies,
+              cookiesPath: profile.useCookies ? platformCookies : undefined,
               userAgent: profile.userAgent,
               extractorArgs: profile.extractorArgs,
             }),

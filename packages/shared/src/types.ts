@@ -163,6 +163,7 @@ export const HealthResponseSchema = z.object({
     maxConcurrent: z.number().int().positive(),
   }),
   potProviderConfigured: z.boolean().optional(),
+  youtubeProxyConfigured: z.boolean().optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 

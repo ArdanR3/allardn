@@ -12,6 +12,7 @@ import {
   type MediaFormat,
 } from "@allardn/shared";
 import type { PreviewTokenStore } from "../media/previewStore.js";
+import { redactProxyCredentials } from "../media/proxySecurity.js";
 import { normalizeYouTubeShortsUrl } from "../media/ytDlpArgs.js";
 import type {
   DownloadExecutionHandle,
@@ -33,6 +34,7 @@ export interface JobQueueOptions {
   cookiesDir?: string;
   cookiesTempDir?: string;
   ytPotProviderUrl?: string;
+  youtubeProxyUrl?: string;
   previewStore?: PreviewTokenStore;
   now?: () => Date;
 }
@@ -56,6 +58,7 @@ export class JobQueueManager {
   private readonly cookiesDir?: string;
   private readonly cookiesTempDir?: string;
   private readonly ytPotProviderUrl?: string;
+  private readonly youtubeProxyUrl?: string;
   private readonly previewStore?: PreviewTokenStore;
   private readonly nowFn: () => Date;
 
@@ -78,6 +81,7 @@ export class JobQueueManager {
     this.cookiesDir = options.cookiesDir;
     this.cookiesTempDir = options.cookiesTempDir;
     this.ytPotProviderUrl = options.ytPotProviderUrl;
+    this.youtubeProxyUrl = options.youtubeProxyUrl;
     this.previewStore = options.previewStore;
     this.nowFn = options.now ?? (() => new Date());
     this.emitter.setMaxListeners(100);
@@ -403,6 +407,7 @@ export class JobQueueManager {
         cookiesDir: this.cookiesDir,
         cookiesTempDir: this.cookiesTempDir,
         ytPotProviderUrl: this.ytPotProviderUrl,
+        youtubeProxyUrl: this.youtubeProxyUrl,
       };
 
       // Step 1: Inspect metadata first (reusing fresh recent inspect cache if available,
@@ -519,8 +524,9 @@ export class JobQueueManager {
       job.phase = null;
       job.speed = null;
       job.eta = null;
-      job.errorMessage =
+      const rawErrorMessage =
         error instanceof Error ? error.message : "Terjadi kesalahan saat mengunduh media.";
+      job.errorMessage = redactProxyCredentials(rawErrorMessage, this.youtubeProxyUrl);
       job.completedAt = this.nowFn().toISOString();
 
       await this.cleanupPartialFiles(job.id);

@@ -17,6 +17,7 @@ import {
   type PreviewFetchFn,
 } from "./media/previewProxy.js";
 import { PreviewTokenStore, type DnsLookupFn } from "./media/previewStore.js";
+import { redactProxyCredentials } from "./media/proxySecurity.js";
 import type { MediaEngine } from "./media/ytDlpRunner.js";
 import type { JobQueueManager } from "./queue/jobQueue.js";
 
@@ -27,6 +28,7 @@ export interface BuildAppDeps {
   previewStore?: PreviewTokenStore;
   previewMuxer?: OnDemandPreviewMuxer;
   previewFetch?: PreviewFetchFn;
+  previewYoutubeProxyFetch?: PreviewFetchFn;
   previewDnsLookup?: DnsLookupFn;
   logger?: boolean;
 }
@@ -43,11 +45,14 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       cookiesTempDir: config.cookiesTempDir,
       ytDlpBin: config.ytDlpBin,
       ytPotProviderUrl: config.ytPotProviderUrl,
+      youtubeProxyUrl: config.youtubeProxyUrl,
     });
   const previewProxy = createPreviewProxyHandlers({
     store: previewStore,
     muxer: previewMuxer,
     fetchFn: deps.previewFetch,
+    youtubeProxyUrl: config.youtubeProxyUrl,
+    youtubeProxyFetchFn: deps.previewYoutubeProxyFetch,
     dnsLookup: deps.previewDnsLookup,
   });
   const startedAtMs = Date.now();
@@ -83,6 +88,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       binaries,
       queue: queue.getStats(),
       potProviderConfigured: Boolean(config.ytPotProviderUrl),
+      youtubeProxyConfigured: Boolean(config.youtubeProxyUrl),
     };
     return reply.status(200).send(payload);
   });
@@ -104,9 +110,10 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       const metadata = await engine.inspect(validated.normalizedUrl);
       return reply.status(200).send(metadata);
     } catch (error) {
+      const rawMessage =
+        error instanceof Error ? error.message : "Gagal memeriksa metadata media dari URL.";
       return reply.status(502).send({
-        error:
-          error instanceof Error ? error.message : "Gagal memeriksa metadata media dari URL.",
+        error: redactProxyCredentials(rawMessage, config.youtubeProxyUrl),
       });
     }
   });

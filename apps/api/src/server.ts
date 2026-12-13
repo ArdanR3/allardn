@@ -18,6 +18,7 @@ async function main(): Promise<void> {
     cookiesTempDir: config.cookiesTempDir,
     ytDlpBin: config.ytDlpBin,
     ytPotProviderUrl: config.ytPotProviderUrl,
+    youtubeProxyUrl: config.youtubeProxyUrl,
     ttlMs: 15 * 60 * 1000,
   });
   previewMuxer.startCleanupTimer();
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
     cookiesDir: config.cookiesDir,
     cookiesTempDir: config.cookiesTempDir,
     ytPotProviderUrl: config.ytPotProviderUrl,
+    youtubeProxyUrl: config.youtubeProxyUrl,
     previewStore,
   });
 
@@ -55,6 +57,7 @@ async function main(): Promise<void> {
     cookiesDir: config.cookiesDir,
     cookiesTempDir: config.cookiesTempDir,
     ytPotProviderUrl: config.ytPotProviderUrl,
+    youtubeProxyUrl: config.youtubeProxyUrl,
     previewStore,
   });
 
@@ -86,7 +89,7 @@ async function main(): Promise<void> {
 
   await app.listen({ host: config.host, port: config.port });
   app.log.info(
-    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir}, preview=${config.previewTempDir}, potProvider=${Boolean(config.ytPotProviderUrl)})`
+    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir}, preview=${config.previewTempDir}, potProvider=${Boolean(config.ytPotProviderUrl)}, youtubeProxy=${Boolean(config.youtubeProxyUrl)})`
   );
 }
 

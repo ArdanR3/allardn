@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { validateYoutubeProxyUrl } from "./media/proxySecurity.js";
 
 export interface ApiConfig {
   host: string;
@@ -16,6 +17,7 @@ export interface ApiConfig {
   cookiesTempDir: string;
   previewTempDir: string;
   ytPotProviderUrl?: string;
+  youtubeProxyUrl?: string;
   ytDlpBin: string;
   galleryDlBin: string;
   ffmpegBin: string;
@@ -72,6 +74,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     : path.join(os.tmpdir(), "allardn-preview");
 
   const ytPotProviderUrl = parseOptionalHttpUrl(env.YT_POT_PROVIDER_URL);
+  const youtubeProxyUrl = validateYoutubeProxyUrl(env.YOUTUBE_PROXY_URL);
 
   return {
     host: env.API_HOST?.trim() || "0.0.0.0",
@@ -88,6 +91,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     cookiesTempDir,
     previewTempDir,
     ytPotProviderUrl,
+    youtubeProxyUrl,
     ytDlpBin: env.YTDLP_BIN?.trim() || "yt-dlp",
     galleryDlBin: env.GALLERY_DL_BIN?.trim() || "gallery-dl",
     ffmpegBin: env.FFMPEG_BIN?.trim() || "ffmpeg",

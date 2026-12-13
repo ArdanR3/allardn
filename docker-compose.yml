@@ -35,6 +35,7 @@ services:
       COOKIES_TEMP_DIR: /tmp/allardn-cookies
       PREVIEW_TEMP_DIR: /tmp/allardn-preview
       YT_POT_PROVIDER_URL: ${YT_POT_PROVIDER_URL:-http://bgutil-provider:4416}
+      YOUTUBE_PROXY_URL: ${YOUTUBE_PROXY_URL:-}
       # Optional legacy single-file fallback (for YouTube/IG/X/FB; never sent to TikTok):
       # COOKIES_FILE_PATH: /app/cookies.txt
     volumes:
