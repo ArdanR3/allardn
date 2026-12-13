@@ -51,6 +51,10 @@ async function main(): Promise<void> {
     maxDurationSeconds: config.maxDurationSeconds,
     fileTtlMinutes: config.fileTtlMinutes,
     jobTimeoutSeconds: config.jobTimeoutSeconds,
+    cookiesFilePath: config.cookiesFilePath,
+    cookiesDir: config.cookiesDir,
+    cookiesTempDir: config.cookiesTempDir,
+    ytPotProviderUrl: config.ytPotProviderUrl,
     previewStore,
   });
 

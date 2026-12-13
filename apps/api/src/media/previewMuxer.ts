@@ -5,13 +5,19 @@ import path from "node:path";
 import type { Platform } from "@allardn/shared";
 import { withTempCookieFile } from "./cookiesResolver.js";
 import { isValidPreviewTokenFormat } from "./previewStore.js";
-import { normalizePotProviderUrl } from "./ytDlpArgs.js";
+import {
+  buildYtDlpExtractorArgs,
+  normalizePotProviderUrl,
+  normalizeYouTubeShortsUrl,
+} from "./ytDlpArgs.js";
 
 export interface PreviewMuxSource {
   url: string;
   platform: Platform;
   durationSeconds: number | null;
   cookiesFilePath?: string;
+  extractorArgs?: string[];
+  userAgent?: string;
   ytPotProviderUrl?: string;
 }
 
@@ -40,8 +46,11 @@ export function buildPreviewMuxArgs(params: {
   platform: Platform;
   outputFilePath: string;
   cookiesFilePath?: string;
+  extractorArgs?: string[];
+  userAgent?: string;
   ytPotProviderUrl?: string;
 }): string[] {
+  const targetUrl = normalizeYouTubeShortsUrl(params.url);
   const args: string[] = [
     "--no-playlist",
     "--no-exec",
@@ -68,18 +77,24 @@ export function buildPreviewMuxArgs(params: {
     args.push("--impersonate", "chrome");
   }
 
-  if (params.platform === "youtube") {
-    const potUrl = normalizePotProviderUrl(params.ytPotProviderUrl);
-    if (potUrl) {
-      args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${potUrl}`);
-    }
+  if (params.userAgent?.trim()) {
+    args.push("--user-agent", params.userAgent.trim());
+  }
+
+  const resolvedExtractorArgs = buildYtDlpExtractorArgs(
+    params.platform,
+    params.extractorArgs,
+    params.ytPotProviderUrl
+  );
+  for (const extArg of resolvedExtractorArgs) {
+    args.push("--extractor-args", extArg);
   }
 
   if (params.cookiesFilePath?.trim()) {
     args.push("--cookies", params.cookiesFilePath.trim());
   }
 
-  args.push("--", params.url);
+  args.push("--", targetUrl);
   return args;
 }
 
@@ -258,6 +273,8 @@ export class OnDemandPreviewMuxer {
           platform: params.source.platform,
           outputFilePath: params.outputFilePath,
           cookiesFilePath: tempCookiePath,
+          extractorArgs: params.source.extractorArgs,
+          userAgent: params.source.userAgent,
           ytPotProviderUrl: potUrl,
         });
 

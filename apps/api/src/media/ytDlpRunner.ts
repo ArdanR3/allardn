@@ -35,6 +35,7 @@ import {
   buildInspectArgs,
   buildYtDlpThumbnailArgs,
   isAudioFormat,
+  normalizeYouTubeShortsUrl,
 } from "./ytDlpArgs.js";
 import { resolveCookiesForPlatform, withTempCookieFile } from "./cookiesResolver.js";
 import { MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS } from "./previewMuxer.js";
@@ -45,7 +46,18 @@ import {
   type PreviewTokenStore,
 } from "./previewStore.js";
 
-export interface StartDownloadParams {
+export interface MediaRuntimeOverrides {
+  cookiesFilePath?: string;
+  cookiesDir?: string;
+  cookiesTempDir?: string;
+  ytPotProviderUrl?: string;
+}
+
+export interface InspectOptions extends MediaRuntimeOverrides {
+  preferCache?: boolean;
+}
+
+export interface StartDownloadParams extends MediaRuntimeOverrides {
   jobId: string;
   url: string;
   format: MediaFormat;
@@ -73,22 +85,20 @@ export interface MediaEngine {
     galleryDl: BinaryHealth;
     ffmpeg: BinaryHealth;
   }>;
-  inspect(url: string): Promise<InspectResponse>;
+  inspect(url: string, options?: InspectOptions): Promise<InspectResponse>;
   startDownload(params: StartDownloadParams): DownloadExecutionHandle;
 }
 
-export interface YtDlpMediaEngineOptions {
+export interface YtDlpMediaEngineOptions extends MediaRuntimeOverrides {
   ytDlpBin: string;
   galleryDlBin: string;
   ffmpegBin: string;
   maxPhotosPerJob?: number;
-  cookiesFilePath?: string;
-  cookiesDir?: string;
-  cookiesTempDir?: string;
-  ytPotProviderUrl?: string;
   inspectTimeoutMs?: number;
+  inspectCacheTtlMs?: number;
   convertImage?: ConvertImageFn;
   previewStore?: PreviewTokenStore;
+  spawnFn?: typeof spawn;
 }
 
 export interface RawYtDlpFormat {
@@ -123,7 +133,7 @@ export interface RawYtDlpMetadata {
 const HEVC_CODEC_RE = /(bytevc1|hvc1|hev1|hevc|h265)/i;
 const H264_CODEC_RE = /(avc1|h264)/i;
 const YT_BOT_OR_CHALLENGE_RE =
-  /sign in to confirm|not a bot|confirm your age|http error 429|player response|unable to extract|bot check|cookies/i;
+  /sign in to confirm|not a bot|confirm your age|http error 429|http error 403|403:\s*forbidden|player response|unable to extract|bot check|cookies|requested format is not available|video unavailable|po token|sabr|nsig|signature extraction|login required/i;
 const IMPERSONATE_MISSING_RE = /impersonate target|curl_cffi|impersonation/i;
 const TIKTOK_AUTH_OR_403_RE = /http error 403|403|forbidden|login|cookie|blocked/i;
 
@@ -132,29 +142,63 @@ const ROTATED_YOUTUBE_USER_AGENTS = [
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
 ];
 
+export interface YouTubeClientProfile {
+  id: string;
+  userAgent?: string;
+  extractorArgs?: string[];
+}
+
+export const YOUTUBE_RETRY_PROFILES: readonly YouTubeClientProfile[] = [
+  { id: "default" },
+  {
+    id: "mweb-web",
+    userAgent: ROTATED_YOUTUBE_USER_AGENTS[0],
+    extractorArgs: ["youtube:player_client=mweb,web"],
+  },
+  {
+    id: "web-mweb",
+    userAgent: ROTATED_YOUTUBE_USER_AGENTS[1],
+    extractorArgs: ["youtube:player_client=web,mweb"],
+  },
+  {
+    id: "tv-embedded",
+    userAgent: ROTATED_YOUTUBE_USER_AGENTS[0],
+    extractorArgs: ["youtube:player_client=tv_embedded,mweb"],
+  },
+];
+
+/**
+ * Extracts full, readable ERROR lines from yt-dlp / gallery-dl stderr output
+ * instead of keeping only the very last line (which can drop the real ERROR line).
+ */
+export function extractYtDlpErrorMessage(stderr: string, fallback: string): string {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  if (lines.length === 0) return fallback;
+
+  const errorLines: string[] = [];
+  for (const line of lines) {
+    if (/^error:/i.test(line) && !errorLines.includes(line)) {
+      errorLines.push(line);
+    }
+  }
+
+  const combined =
+    errorLines.length > 0
+      ? errorLines.join(" | ")
+      : lines.slice(-2).join(" | ");
+
+  return combined.length > 800 ? `${combined.slice(0, 797)}...` : combined;
+}
+
 /**
  * Rewrites YouTube Shorts URLs (`/shorts/VIDEO_ID`) into standard `https://www.youtube.com/watch?v=VIDEO_ID`
  * so yt-dlp extracts reliable formats and avoids Shorts-specific bot checks.
  */
-export function normalizeYtDlpTargetUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === "youtube.com" ||
-      host === "www.youtube.com" ||
-      host === "m.youtube.com"
-    ) {
-      const shortsMatch = parsed.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{6,32})(?:\/.*)?$/);
-      if (shortsMatch?.[1]) {
-        return `https://www.youtube.com/watch?v=${shortsMatch[1]}`;
-      }
-    }
-    return rawUrl;
-  } catch {
-    return rawUrl;
-  }
-}
+export const normalizeYtDlpTargetUrl = normalizeYouTubeShortsUrl;
 
 function isDirectHttpProtocol(protocol: unknown): boolean {
   if (typeof protocol !== "string" || protocol.trim() === "") return true;
@@ -448,8 +492,18 @@ export class YtDlpMediaEngine implements MediaEngine {
   private readonly cookiesTempDir?: string;
   private readonly ytPotProviderUrl?: string;
   private readonly inspectTimeoutMs: number;
+  private readonly inspectCacheTtlMs: number;
   private readonly convertImage?: ConvertImageFn;
   private readonly previewStore?: PreviewTokenStore;
+  private readonly spawnFn: typeof spawn;
+  private readonly recentInspectCache = new Map<
+    string,
+    { metadata: InspectResponse; expiresAt: number }
+  >();
+  private readonly preferredYoutubeProfiles = new Map<
+    string,
+    { profileId: string; expiresAt: number }
+  >();
 
   constructor(options: YtDlpMediaEngineOptions) {
     this.ytDlpBin = options.ytDlpBin;
@@ -461,15 +515,121 @@ export class YtDlpMediaEngine implements MediaEngine {
     this.cookiesTempDir = options.cookiesTempDir;
     this.ytPotProviderUrl = options.ytPotProviderUrl;
     this.inspectTimeoutMs = options.inspectTimeoutMs ?? 30_000;
+    this.inspectCacheTtlMs = options.inspectCacheTtlMs ?? 120_000;
     this.convertImage = options.convertImage;
     this.previewStore = options.previewStore;
+    this.spawnFn = options.spawnFn ?? spawn;
   }
 
-  private getPlatformCookies(platform: Platform): string | undefined {
+  private resolveRuntimeConfig(overrides?: MediaRuntimeOverrides): MediaRuntimeOverrides {
+    return {
+      cookiesDir: overrides?.cookiesDir ?? this.cookiesDir,
+      cookiesFilePath: overrides?.cookiesFilePath ?? this.cookiesFilePath,
+      cookiesTempDir: overrides?.cookiesTempDir ?? this.cookiesTempDir,
+      ytPotProviderUrl: overrides?.ytPotProviderUrl ?? this.ytPotProviderUrl,
+    };
+  }
+
+  private getPlatformCookies(
+    platform: Platform,
+    runtime?: MediaRuntimeOverrides
+  ): string | undefined {
+    const resolved = runtime ?? this.resolveRuntimeConfig();
     return resolveCookiesForPlatform(platform, {
-      cookiesDir: this.cookiesDir,
-      legacyCookiesFilePath: this.cookiesFilePath,
+      cookiesDir: resolved.cookiesDir,
+      legacyCookiesFilePath: resolved.cookiesFilePath,
     });
+  }
+
+  private getCachedInspect(cacheKey: string): InspectResponse | null {
+    const entry = this.recentInspectCache.get(cacheKey);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.recentInspectCache.delete(cacheKey);
+      return null;
+    }
+    return entry.metadata;
+  }
+
+  private setCachedInspect(cacheKey: string, metadata: InspectResponse): void {
+    if (this.inspectCacheTtlMs <= 0) return;
+    if (this.recentInspectCache.size >= 100) {
+      const oldestKey = this.recentInspectCache.keys().next().value;
+      if (oldestKey) this.recentInspectCache.delete(oldestKey);
+    }
+    this.recentInspectCache.set(cacheKey, {
+      metadata,
+      expiresAt: Date.now() + this.inspectCacheTtlMs,
+    });
+  }
+
+  private rememberYoutubeProfile(targetUrl: string, profileId: string): void {
+    if (this.preferredYoutubeProfiles.size >= 100) {
+      const oldestKey = this.preferredYoutubeProfiles.keys().next().value;
+      if (oldestKey) this.preferredYoutubeProfiles.delete(oldestKey);
+    }
+    this.preferredYoutubeProfiles.set(targetUrl, {
+      profileId,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+  }
+
+  private getOrderedYoutubeProfiles(targetUrl: string): YouTubeClientProfile[] {
+    const remembered = this.preferredYoutubeProfiles.get(targetUrl);
+    if (!remembered || remembered.expiresAt <= Date.now()) {
+      if (remembered) this.preferredYoutubeProfiles.delete(targetUrl);
+      return [...YOUTUBE_RETRY_PROFILES];
+    }
+    const preferred = YOUTUBE_RETRY_PROFILES.find((p) => p.id === remembered.profileId);
+    if (!preferred) return [...YOUTUBE_RETRY_PROFILES];
+    return [preferred, ...YOUTUBE_RETRY_PROFILES.filter((p) => p.id !== preferred.id)];
+  }
+
+  private async executeWithYouTubeFallback<T>(params: {
+    targetUrl: string;
+    platformCookies?: string;
+    ytPotProviderUrl?: string;
+    isCancelled?: () => boolean;
+    onBeforeRetry?: () => Promise<void>;
+    attempt: (profile: YouTubeClientProfile) => Promise<T>;
+  }): Promise<{ value: T; profile: YouTubeClientProfile }> {
+    const profiles = this.getOrderedYoutubeProfiles(params.targetUrl);
+    let lastError: unknown = null;
+
+    for (let i = 0; i < profiles.length; i += 1) {
+      const profile = profiles[i]!;
+      if (params.isCancelled?.()) {
+        throw new Error("Job dibatalkan oleh pengguna.");
+      }
+
+      if (i > 0 && params.onBeforeRetry) {
+        await params.onBeforeRetry();
+      }
+
+      try {
+        const value = await params.attempt(profile);
+        this.rememberYoutubeProfile(params.targetUrl, profile.id);
+        return { value, profile };
+      } catch (err) {
+        lastError = err;
+        if (params.isCancelled?.()) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!YT_BOT_OR_CHALLENGE_RE.test(msg)) {
+          throw err;
+        }
+      }
+    }
+
+    const reason = lastError instanceof Error ? lastError.message : String(lastError);
+    const cookieHint = params.platformCookies
+      ? `File cookie (${path.basename(params.platformCookies)}) aktif tetapi mungkin perlu diekspor ulang.`
+      : "Pasang cookies/youtube.txt (COOKIES_DIR) untuk melewati verifikasi bot YouTube.";
+    const potHint = params.ytPotProviderUrl
+      ? " Pastikan sidecar PO Token (bgutil-provider) sedang berjalan."
+      : "";
+    throw new Error(`${reason} — ${cookieHint}${potHint}`);
   }
 
   public async checkBinaries(): Promise<{
@@ -485,27 +645,51 @@ export class YtDlpMediaEngine implements MediaEngine {
     return { ytDlp, galleryDl, ffmpeg };
   }
 
-  public async inspect(rawUrl: string): Promise<InspectResponse> {
+  public async inspect(rawUrl: string, options?: InspectOptions): Promise<InspectResponse> {
     const validated = validateMediaUrl(rawUrl);
     if (!validated.valid) {
       throw new Error(validated.error);
     }
 
+    const runtime = this.resolveRuntimeConfig(options);
+    const canonicalUrl = normalizeYtDlpTargetUrl(validated.normalizedUrl);
+
+    if (options?.preferCache) {
+      const cached = this.getCachedInspect(canonicalUrl);
+      if (cached) {
+        return cached;
+      }
+    }
+
     if (isLikelyPhotoUrl(validated.normalizedUrl)) {
-      return this.inspectWithGalleryDl(validated.normalizedUrl, validated.platform);
+      const photoMeta = await this.inspectWithGalleryDl(
+        validated.normalizedUrl,
+        validated.platform,
+        runtime
+      );
+      this.setCachedInspect(canonicalUrl, photoMeta);
+      return photoMeta;
     }
 
     try {
       const videoMeta = await this.inspectWithYtDlp(
         validated.normalizedUrl,
-        validated.platform
+        validated.platform,
+        runtime
       );
+      this.setCachedInspect(canonicalUrl, videoMeta);
       return videoMeta;
     } catch (ytErr) {
       const message = ytErr instanceof Error ? ytErr.message : String(ytErr);
       if (shouldFallbackToGalleryDl(message)) {
         try {
-          return await this.inspectWithGalleryDl(validated.normalizedUrl, validated.platform);
+          const fallbackMeta = await this.inspectWithGalleryDl(
+            validated.normalizedUrl,
+            validated.platform,
+            runtime
+          );
+          this.setCachedInspect(canonicalUrl, fallbackMeta);
+          return fallbackMeta;
         } catch {
           // If gallery-dl fallback also fails (e.g. missing binary or private post), surface original error
           throw ytErr;
@@ -517,10 +701,11 @@ export class YtDlpMediaEngine implements MediaEngine {
 
   private async inspectWithYtDlp(
     normalizedUrl: string,
-    platform: Platform
+    platform: Platform,
+    runtime: MediaRuntimeOverrides
   ): Promise<InspectResponse> {
     const targetUrl = normalizeYtDlpTargetUrl(normalizedUrl);
-    const platformCookies = this.getPlatformCookies(platform);
+    const platformCookies = this.getPlatformCookies(platform, runtime);
 
     const runInspectAttempt = async (opts: {
       cookiesPath?: string;
@@ -537,16 +722,17 @@ export class YtDlpMediaEngine implements MediaEngine {
             impersonate: opts.impersonate,
             userAgent: opts.userAgent,
             extractorArgs: opts.extractorArgs,
-            ytPotProviderUrl: this.ytPotProviderUrl,
+            ytPotProviderUrl: runtime.ytPotProviderUrl,
           });
           return this.spawnCaptureStdout(this.ytDlpBin, args, this.inspectTimeoutMs, "yt-dlp");
         },
-        { tempDir: this.cookiesTempDir }
+        { tempDir: runtime.cookiesTempDir }
       );
     };
 
     let stdout: string;
     let activeCookiesUsed: string | undefined = platformCookies;
+    let activeYoutubeProfile: YouTubeClientProfile | undefined;
 
     if (platform === "tiktok") {
       // TikTok: use --impersonate chrome WITHOUT cookies first (never pass YouTube cookies);
@@ -573,39 +759,19 @@ export class YtDlpMediaEngine implements MediaEngine {
         }
       }
     } else if (platform === "youtube") {
-      try {
-        stdout = await runInspectAttempt({ cookiesPath: platformCookies });
-      } catch (firstErr) {
-        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-        if (!YT_BOT_OR_CHALLENGE_RE.test(msg)) {
-          throw firstErr;
-        }
-
-        // Auto-retry YouTube/Shorts with rotated User-Agent + web/mweb client + cookie fallback
-        let retryError: unknown = firstErr;
-        let recovered: string | null = null;
-        for (const ua of ROTATED_YOUTUBE_USER_AGENTS) {
-          try {
-            recovered = await runInspectAttempt({
-              cookiesPath: platformCookies,
-              userAgent: ua,
-              extractorArgs: ["youtube:player_client=web,mweb"],
-            });
-            break;
-          } catch (err) {
-            retryError = err;
-          }
-        }
-
-        if (!recovered) {
-          const reason = retryError instanceof Error ? retryError.message : String(retryError);
-          const cookieHint = platformCookies
-            ? `File cookie (${path.basename(platformCookies)}) aktif tetapi mungkin perlu diekspor ulang.`
-            : "Pasang cookies/youtube.txt (COOKIES_DIR) untuk melewati verifikasi bot YouTube.";
-          throw new Error(`${reason} — ${cookieHint}`);
-        }
-        stdout = recovered;
-      }
+      const outcome = await this.executeWithYouTubeFallback({
+        targetUrl,
+        platformCookies,
+        ytPotProviderUrl: runtime.ytPotProviderUrl,
+        attempt: (profile) =>
+          runInspectAttempt({
+            cookiesPath: platformCookies,
+            userAgent: profile.userAgent,
+            extractorArgs: profile.extractorArgs,
+          }),
+      });
+      stdout = outcome.value;
+      activeYoutubeProfile = outcome.profile;
     } else {
       stdout = await runInspectAttempt({ cookiesPath: platformCookies });
     }
@@ -666,7 +832,9 @@ export class YtDlpMediaEngine implements MediaEngine {
                 platform,
                 durationSeconds,
                 cookiesFilePath: activeCookiesUsed,
-                ytPotProviderUrl: this.ytPotProviderUrl,
+                extractorArgs: activeYoutubeProfile?.extractorArgs,
+                userAgent: activeYoutubeProfile?.userAgent,
+                ytPotProviderUrl: runtime.ytPotProviderUrl,
               },
               thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
               note: "Stream DASH/HLS terpisah otomatis di-mux on-demand ke MP4 faststart saat diputar.",
@@ -681,7 +849,7 @@ export class YtDlpMediaEngine implements MediaEngine {
 
     return {
       platform,
-      normalizedUrl,
+      normalizedUrl: targetUrl,
       mediaKind: "video",
       photoCount: 1,
       title,
@@ -696,9 +864,10 @@ export class YtDlpMediaEngine implements MediaEngine {
 
   private async inspectWithGalleryDl(
     normalizedUrl: string,
-    platform: Platform
+    platform: Platform,
+    runtime: MediaRuntimeOverrides
   ): Promise<InspectResponse> {
-    const platformCookies = this.getPlatformCookies(platform);
+    const platformCookies = this.getPlatformCookies(platform, runtime);
     const stdout = await withTempCookieFile(
       platformCookies,
       async (tempCookiePath) => {
@@ -714,7 +883,7 @@ export class YtDlpMediaEngine implements MediaEngine {
           "gallery-dl"
         );
       },
-      { tempDir: this.cookiesTempDir }
+      { tempDir: runtime.cookiesTempDir }
     );
 
     const parsed = parseGalleryDlDumpJson(stdout);
@@ -769,7 +938,7 @@ export class YtDlpMediaEngine implements MediaEngine {
         fn();
       };
 
-      const child = spawn(bin, args, { shell: false, windowsHide: true });
+      const child = this.spawnFn(bin, args, { shell: false, windowsHide: true });
 
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
@@ -794,7 +963,7 @@ export class YtDlpMediaEngine implements MediaEngine {
         if (code === 0) {
           finish(() => resolve(out));
         } else {
-          const reason = err.trim().split(/\r?\n/).pop() || `exit code ${code ?? "unknown"}`;
+          const reason = extractYtDlpErrorMessage(err, `exit code ${code ?? "unknown"}`);
           finish(() => reject(new Error(`Gagal mengambil metadata media: ${reason}`)));
         }
       });
@@ -844,117 +1013,127 @@ export class YtDlpMediaEngine implements MediaEngine {
           phase: "downloading",
         });
 
+        const runtime = this.resolveRuntimeConfig(params);
         const validatedPhoto = validateMediaUrl(params.url);
         const photoPlatform: Platform | undefined = validatedPhoto.valid
           ? validatedPhoto.platform
           : undefined;
         const photoCookies = photoPlatform
-          ? this.getPlatformCookies(photoPlatform)
-          : this.cookiesFilePath;
+          ? this.getPlatformCookies(photoPlatform, runtime)
+          : runtime.cookiesFilePath;
         const targetPhotoUrl = normalizeYtDlpTargetUrl(params.url);
 
-        await withTempCookieFile(
-          photoCookies,
-          async (tempCookiePath) => {
-            if (cancelled) {
-              throw new Error("Job dibatalkan oleh pengguna.");
-            }
+        const runPhotoAttempt = async (profile?: YouTubeClientProfile): Promise<void> => {
+          await withTempCookieFile(
+            photoCookies,
+            async (tempCookiePath) => {
+              if (cancelled) {
+                throw new Error("Job dibatalkan oleh pengguna.");
+              }
 
-            const bin = isPhotoPost ? this.galleryDlBin : this.ytDlpBin;
-            const args = isPhotoPost
-              ? buildGalleryDlDownloadArgs({
-                  url: targetPhotoUrl,
-                  targetDir: stageDir,
-                  cookiesFilePath: tempCookiePath,
-                  maxPhotos: this.maxPhotosPerJob,
-                })
-              : buildYtDlpThumbnailArgs({
-                  url: targetPhotoUrl,
-                  outputTemplate: path.join(stageDir, "cover.%(ext)s"),
-                  platform: photoPlatform,
-                  cookiesFilePath: tempCookiePath,
-                  ytPotProviderUrl: this.ytPotProviderUrl,
-                });
-
-            await new Promise<void>((resolve, reject) => {
-              let lastErrorLine = "";
-              let downloadedCount = 0;
-              let settled = false;
-
-              const finish = (fn: () => void) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timeoutTimer);
-                activeChild = null;
-                fn();
-              };
-
-              const child = spawn(bin, args, { shell: false, windowsHide: true });
-              activeChild = child;
-
-              const timeoutTimer = setTimeout(() => {
-                timedOut = true;
-                child.kill("SIGKILL");
-                finish(() =>
-                  reject(
-                    new Error(
-                      `Unduhan foto melebihi batas waktu (${Math.round(params.timeoutMs / 1000)} detik).`
-                    )
-                  )
-                );
-              }, params.timeoutMs);
-
-              child.stdout?.on("data", (chunk: Buffer) => {
-                const lines = chunk.toString("utf8").split(/\r?\n/).filter(Boolean);
-                if (lines.length > 0) {
-                  downloadedCount += lines.length;
-                  const progressPct = Math.min(82, 20 + downloadedCount * 10);
-                  params.onProgress({
-                    percent: progressPct,
-                    speed: null,
-                    eta: null,
-                    phase: "downloading",
+              const bin = isPhotoPost ? this.galleryDlBin : this.ytDlpBin;
+              const args = isPhotoPost
+                ? buildGalleryDlDownloadArgs({
+                    url: targetPhotoUrl,
+                    targetDir: stageDir,
+                    cookiesFilePath: tempCookiePath,
+                    maxPhotos: this.maxPhotosPerJob,
+                  })
+                : buildYtDlpThumbnailArgs({
+                    url: targetPhotoUrl,
+                    outputTemplate: path.join(stageDir, "cover.%(ext)s"),
+                    platform: photoPlatform,
+                    cookiesFilePath: tempCookiePath,
+                    userAgent: profile?.userAgent,
+                    extractorArgs: profile?.extractorArgs,
+                    ytPotProviderUrl: runtime.ytPotProviderUrl,
                   });
-                }
-              });
 
-              child.stderr?.on("data", (chunk: Buffer) => {
-                const lines = chunk.toString("utf8").split(/\r?\n/);
-                for (const line of lines) {
-                  const trimmed = line.trim();
-                  if (trimmed.length > 0) lastErrorLine = trimmed;
-                }
-              });
+              await new Promise<void>((resolve, reject) => {
+                let stderrFull = "";
+                let downloadedCount = 0;
+                let settled = false;
 
-              child.on("error", (err) => {
-                finish(() =>
-                  reject(new Error(`Gagal menjalankan ${isPhotoPost ? "gallery-dl" : "yt-dlp"}: ${err.message}`))
-                );
-              });
+                const finish = (fn: () => void) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timeoutTimer);
+                  activeChild = null;
+                  fn();
+                };
 
-              child.on("close", (code) => {
-                if (cancelled) {
-                  finish(() => reject(new Error("Job dibatalkan oleh pengguna.")));
-                  return;
-                }
-                if (timedOut) return;
-                if (code !== 0) {
+                const child = this.spawnFn(bin, args, { shell: false, windowsHide: true });
+                activeChild = child;
+
+                const timeoutTimer = setTimeout(() => {
+                  timedOut = true;
+                  child.kill("SIGKILL");
                   finish(() =>
                     reject(
                       new Error(
-                        lastErrorLine ||
-                          `${isPhotoPost ? "gallery-dl" : "yt-dlp"} berhenti dengan exit code ${code ?? "unknown"}.`
+                        `Unduhan foto melebihi batas waktu (${Math.round(params.timeoutMs / 1000)} detik).`
                       )
                     )
                   );
-                  return;
-                }
-                finish(() => resolve());
+                }, params.timeoutMs);
+
+                child.stdout?.on("data", (chunk: Buffer) => {
+                  const lines = chunk.toString("utf8").split(/\r?\n/).filter(Boolean);
+                  if (lines.length > 0) {
+                    downloadedCount += lines.length;
+                    const progressPct = Math.min(82, 20 + downloadedCount * 10);
+                    params.onProgress({
+                      percent: progressPct,
+                      speed: null,
+                      eta: null,
+                      phase: "downloading",
+                    });
+                  }
+                });
+
+                child.stderr?.on("data", (chunk: Buffer) => {
+                  stderrFull += chunk.toString("utf8");
+                });
+
+                child.on("error", (err) => {
+                  finish(() =>
+                    reject(new Error(`Gagal menjalankan ${isPhotoPost ? "gallery-dl" : "yt-dlp"}: ${err.message}`))
+                  );
+                });
+
+                child.on("close", (code) => {
+                  if (cancelled) {
+                    finish(() => reject(new Error("Job dibatalkan oleh pengguna.")));
+                    return;
+                  }
+                  if (timedOut) return;
+                  if (code !== 0) {
+                    const reason = extractYtDlpErrorMessage(
+                      stderrFull,
+                      `${isPhotoPost ? "gallery-dl" : "yt-dlp"} berhenti dengan exit code ${code ?? "unknown"}.`
+                    );
+                    finish(() => reject(new Error(reason)));
+                    return;
+                  }
+                  finish(() => resolve());
+                });
               });
-            });
-          },
-          { tempDir: this.cookiesTempDir }
-        );
+            },
+            { tempDir: runtime.cookiesTempDir }
+          );
+        };
+
+        if (!isPhotoPost && photoPlatform === "youtube") {
+          await this.executeWithYouTubeFallback({
+            targetUrl: targetPhotoUrl,
+            platformCookies: photoCookies,
+            ytPotProviderUrl: runtime.ytPotProviderUrl,
+            isCancelled: () => cancelled || timedOut,
+            attempt: (profile) => runPhotoAttempt(profile),
+          });
+        } else {
+          await runPhotoAttempt();
+        }
 
         if (cancelled) {
           throw new Error("Job dibatalkan oleh pengguna.");
@@ -990,11 +1169,15 @@ export class YtDlpMediaEngine implements MediaEngine {
     let cancelled = false;
     let timedOut = false;
     let activeChild: ReturnType<typeof spawn> | null = null;
+    const deadlineMs = Date.now() + params.timeoutMs;
 
+    const runtime = this.resolveRuntimeConfig(params);
     const validated = validateMediaUrl(params.url);
     const platform: Platform | undefined = validated.valid ? validated.platform : undefined;
     const targetUrl = normalizeYtDlpTargetUrl(params.url);
-    const platformCookies = platform ? this.getPlatformCookies(platform) : this.cookiesFilePath;
+    const platformCookies = platform
+      ? this.getPlatformCookies(platform, runtime)
+      : runtime.cookiesFilePath;
 
     const outputTemplate = path.join(params.downloadsDir, `${params.jobId}.%(ext)s`);
 
@@ -1017,142 +1200,215 @@ export class YtDlpMediaEngine implements MediaEngine {
       }
     };
 
-    const promise = withTempCookieFile(
-      platformCookies,
-      async (tempCookiePath): Promise<DownloadResult> => {
-        if (cancelled) {
-          throw new Error("Job dibatalkan oleh pengguna.");
-        }
+    const cleanupAttemptArtifacts = async (): Promise<void> => {
+      try {
+        const entries = await fs.readdir(params.downloadsDir);
+        const matches = entries.filter((name) => name.startsWith(params.jobId));
+        await Promise.all(
+          matches.map((name) =>
+            fs.rm(path.join(params.downloadsDir, name), { recursive: true, force: true }).catch(() => undefined)
+          )
+        );
+      } catch {
+        // Directory may not exist yet
+      }
+    };
 
-        const args = buildDownloadArgs({
-          url: targetUrl,
-          format: params.format,
-          outputTemplate,
-          platform,
-          cookiesFilePath: tempCookiePath,
-          ytPotProviderUrl: this.ytPotProviderUrl,
-        });
+    const runDownloadAttempt = async (opts: {
+      cookiesPath?: string;
+      impersonate?: string;
+      userAgent?: string;
+      extractorArgs?: string[];
+    }): Promise<DownloadResult> => {
+      return withTempCookieFile(
+        opts.cookiesPath,
+        async (tempCookiePath): Promise<DownloadResult> => {
+          if (cancelled) {
+            throw new Error("Job dibatalkan oleh pengguna.");
+          }
 
-        return new Promise<DownloadResult>((resolve, reject) => {
-          let stdoutBuf = "";
-          let stderrBuf = "";
-          let lastErrorLine = "";
-          let finalFilePath: string | null = null;
-          let settled = false;
-
-          const finish = (fn: () => void) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeoutTimer);
-            activeChild = null;
-            fn();
-          };
-
-          const child = spawn(this.ytDlpBin, args, { shell: false, windowsHide: true });
-          activeChild = child;
-
-          const timeoutTimer = setTimeout(() => {
+          const remainingMs = deadlineMs - Date.now();
+          if (remainingMs <= 0) {
             timedOut = true;
-            child.kill("SIGKILL");
-            finish(() =>
-              reject(
-                new Error(
-                  `Unduhan melebihi batas waktu (${Math.round(params.timeoutMs / 1000)} detik).`
-                )
-              )
+            throw new Error(
+              `Unduhan melebihi batas waktu (${Math.round(params.timeoutMs / 1000)} detik).`
             );
-          }, params.timeoutMs);
+          }
 
-          const handleLine = (line: string) => {
-            const parsedFile = parseFinalFilePathLine(line);
-            if (parsedFile) {
-              finalFilePath = parsedFile;
-              return;
-            }
-            const progress = parseYtDlpProgressLine(line);
-            if (progress) {
-              params.onProgress(progress);
-            }
-          };
-
-          child.stdout?.on("data", (chunk: Buffer) => {
-            stdoutBuf += chunk.toString("utf8");
-            const lines = stdoutBuf.split(/\r?\n/);
-            stdoutBuf = lines.pop() ?? "";
-            for (const line of lines) handleLine(line);
+          const args = buildDownloadArgs({
+            url: targetUrl,
+            format: params.format,
+            outputTemplate,
+            platform,
+            cookiesFilePath: tempCookiePath,
+            impersonate: opts.impersonate,
+            userAgent: opts.userAgent,
+            extractorArgs: opts.extractorArgs,
+            ytPotProviderUrl: runtime.ytPotProviderUrl,
           });
 
-          child.stderr?.on("data", (chunk: Buffer) => {
-            stderrBuf += chunk.toString("utf8");
-            const lines = stderrBuf.split(/\r?\n/);
-            stderrBuf = lines.pop() ?? "";
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (trimmed.length > 0) {
-                lastErrorLine = trimmed;
-              }
-              handleLine(line);
-            }
-          });
+          return new Promise<DownloadResult>((resolve, reject) => {
+            let stdoutBuf = "";
+            let stderrBuf = "";
+            let stderrFull = "";
+            let finalFilePath: string | null = null;
+            let settled = false;
 
-          child.on("error", (error) => {
-            finish(() => reject(new Error(`Gagal menjalankan yt-dlp: ${error.message}`)));
-          });
+            const finish = (fn: () => void) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeoutTimer);
+              activeChild = null;
+              fn();
+            };
 
-          child.on("close", async (code) => {
-            if (stdoutBuf.trim()) handleLine(stdoutBuf);
-            if (stderrBuf.trim()) handleLine(stderrBuf);
+            const child = this.spawnFn(this.ytDlpBin, args, { shell: false, windowsHide: true });
+            activeChild = child;
 
-            if (cancelled) {
-              finish(() => reject(new Error("Job dibatalkan oleh pengguna.")));
-              return;
-            }
-            if (timedOut) {
-              return;
-            }
-            if (code !== 0) {
+            const timeoutTimer = setTimeout(() => {
+              timedOut = true;
+              child.kill("SIGKILL");
               finish(() =>
                 reject(
                   new Error(
-                    lastErrorLine || `yt-dlp berhenti dengan exit code ${code ?? "unknown"}.`
+                    `Unduhan melebihi batas waktu (${Math.round(params.timeoutMs / 1000)} detik).`
                   )
                 )
               );
-              return;
-            }
+            }, remainingMs);
 
-            try {
-              let resolvedPath = finalFilePath;
-              if (!resolvedPath) {
-                const expectedExt = isAudioFormat(params.format) ? ".mp3" : ".mp4";
-                resolvedPath = path.join(params.downloadsDir, `${params.jobId}${expectedExt}`);
+            const handleLine = (line: string) => {
+              const parsedFile = parseFinalFilePathLine(line);
+              if (parsedFile) {
+                finalFilePath = parsedFile;
+                return;
+              }
+              const progress = parseYtDlpProgressLine(line);
+              if (progress) {
+                params.onProgress(progress);
+              }
+            };
+
+            child.stdout?.on("data", (chunk: Buffer) => {
+              stdoutBuf += chunk.toString("utf8");
+              const lines = stdoutBuf.split(/\r?\n/);
+              stdoutBuf = lines.pop() ?? "";
+              for (const line of lines) handleLine(line);
+            });
+
+            child.stderr?.on("data", (chunk: Buffer) => {
+              const text = chunk.toString("utf8");
+              stderrFull += text;
+              stderrBuf += text;
+              const lines = stderrBuf.split(/\r?\n/);
+              stderrBuf = lines.pop() ?? "";
+              for (const line of lines) {
+                handleLine(line);
+              }
+            });
+
+            child.on("error", (error) => {
+              finish(() => reject(new Error(`Gagal menjalankan yt-dlp: ${error.message}`)));
+            });
+
+            child.on("close", async (code) => {
+              if (stdoutBuf.trim()) handleLine(stdoutBuf);
+              if (stderrBuf.trim()) handleLine(stderrBuf);
+
+              if (cancelled) {
+                finish(() => reject(new Error("Job dibatalkan oleh pengguna.")));
+                return;
+              }
+              if (timedOut) {
+                return;
+              }
+              if (code !== 0) {
+                const reason = extractYtDlpErrorMessage(
+                  stderrFull,
+                  `yt-dlp berhenti dengan exit code ${code ?? "unknown"}.`
+                );
+                finish(() => reject(new Error(reason)));
+                return;
               }
 
-              const stat = await fs.stat(resolvedPath);
-              const fileName = path.basename(resolvedPath);
-              finish(() =>
-                resolve({
-                  fileName,
-                  filePath: resolvedPath,
-                  fileSizeBytes: stat.size,
-                })
-              );
-            } catch (err) {
-              finish(() =>
-                reject(
-                  new Error(
-                    `File hasil unduhan tidak ditemukan setelah proses selesai: ${
-                      err instanceof Error ? err.message : String(err)
-                    }`
+              try {
+                let resolvedPath = finalFilePath;
+                if (!resolvedPath) {
+                  const expectedExt = isAudioFormat(params.format) ? ".mp3" : ".mp4";
+                  resolvedPath = path.join(params.downloadsDir, `${params.jobId}${expectedExt}`);
+                }
+
+                const stat = await fs.stat(resolvedPath);
+                const fileName = path.basename(resolvedPath);
+                finish(() =>
+                  resolve({
+                    fileName,
+                    filePath: resolvedPath,
+                    fileSizeBytes: stat.size,
+                  })
+                );
+              } catch (err) {
+                finish(() =>
+                  reject(
+                    new Error(
+                      `File hasil unduhan tidak ditemukan setelah proses selesai: ${
+                        err instanceof Error ? err.message : String(err)
+                      }`
+                    )
                   )
-                )
-              );
-            }
+                );
+              }
+            });
           });
+        },
+        { tempDir: runtime.cookiesTempDir }
+      );
+    };
+
+    const promise = (async (): Promise<DownloadResult> => {
+      if (platform === "youtube") {
+        const outcome = await this.executeWithYouTubeFallback({
+          targetUrl,
+          platformCookies,
+          ytPotProviderUrl: runtime.ytPotProviderUrl,
+          isCancelled: () => cancelled || timedOut,
+          onBeforeRetry: cleanupAttemptArtifacts,
+          attempt: (profile) =>
+            runDownloadAttempt({
+              cookiesPath: platformCookies,
+              userAgent: profile.userAgent,
+              extractorArgs: profile.extractorArgs,
+            }),
         });
-      },
-      { tempDir: this.cookiesTempDir }
-    );
+        return outcome.value;
+      }
+
+      if (platform === "tiktok") {
+        try {
+          return await runDownloadAttempt({ impersonate: "chrome" });
+        } catch (firstErr) {
+          if (cancelled || timedOut) throw firstErr;
+          const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+          if (IMPERSONATE_MISSING_RE.test(msg)) {
+            await cleanupAttemptArtifacts();
+            return runDownloadAttempt({
+              impersonate: "",
+              cookiesPath: platformCookies,
+            });
+          }
+          if (platformCookies && TIKTOK_AUTH_OR_403_RE.test(msg)) {
+            await cleanupAttemptArtifacts();
+            return runDownloadAttempt({
+              impersonate: "chrome",
+              cookiesPath: platformCookies,
+            });
+          }
+          throw firstErr;
+        }
+      }
+
+      return runDownloadAttempt({ cookiesPath: platformCookies });
+    })();
 
     return { promise, cancel };
   }

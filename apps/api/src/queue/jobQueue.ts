@@ -12,7 +12,12 @@ import {
   type MediaFormat,
 } from "@allardn/shared";
 import type { PreviewTokenStore } from "../media/previewStore.js";
-import type { DownloadExecutionHandle, MediaEngine } from "../media/ytDlpRunner.js";
+import { normalizeYouTubeShortsUrl } from "../media/ytDlpArgs.js";
+import type {
+  DownloadExecutionHandle,
+  MediaEngine,
+  MediaRuntimeOverrides,
+} from "../media/ytDlpRunner.js";
 import { HistoryStore } from "./historyStore.js";
 import { resolveSafeDownloadPath, sanitizeDownloadFilename } from "./pathSafety.js";
 
@@ -24,6 +29,10 @@ export interface JobQueueOptions {
   maxDurationSeconds: number;
   fileTtlMinutes: number;
   jobTimeoutSeconds: number;
+  cookiesFilePath?: string;
+  cookiesDir?: string;
+  cookiesTempDir?: string;
+  ytPotProviderUrl?: string;
   previewStore?: PreviewTokenStore;
   now?: () => Date;
 }
@@ -43,6 +52,10 @@ export class JobQueueManager {
   private readonly maxDurationSeconds: number;
   private readonly fileTtlMinutes: number;
   private readonly jobTimeoutMs: number;
+  private readonly cookiesFilePath?: string;
+  private readonly cookiesDir?: string;
+  private readonly cookiesTempDir?: string;
+  private readonly ytPotProviderUrl?: string;
   private readonly previewStore?: PreviewTokenStore;
   private readonly nowFn: () => Date;
 
@@ -61,6 +74,10 @@ export class JobQueueManager {
     this.maxDurationSeconds = Math.max(1, options.maxDurationSeconds);
     this.fileTtlMinutes = Math.max(1, options.fileTtlMinutes);
     this.jobTimeoutMs = Math.max(1000, options.jobTimeoutSeconds * 1000);
+    this.cookiesFilePath = options.cookiesFilePath;
+    this.cookiesDir = options.cookiesDir;
+    this.cookiesTempDir = options.cookiesTempDir;
+    this.ytPotProviderUrl = options.ytPotProviderUrl;
     this.previewStore = options.previewStore;
     this.nowFn = options.now ?? (() => new Date());
     this.emitter.setMaxListeners(100);
@@ -165,10 +182,11 @@ export class JobQueueManager {
         }).thumbnailUrl ?? null
       : null;
 
+    const canonicalUrl = normalizeYouTubeShortsUrl(validated.normalizedUrl);
     const nowIso = this.nowFn().toISOString();
     const job: DownloadJob = {
       id: crypto.randomUUID(),
-      url: validated.normalizedUrl,
+      url: canonicalUrl,
       platform: validated.platform,
       format: input.format,
       status: "queued",
@@ -375,8 +393,24 @@ export class JobQueueManager {
     try {
       await fs.mkdir(this.downloadsDir, { recursive: true });
 
-      // Step 1: Inspect metadata first to enforce MAX_DURATION_SECONDS and populate title/thumbnail
-      const metadata = await this.engine.inspect(job.url);
+      const targetUrl = normalizeYouTubeShortsUrl(job.url);
+      if (targetUrl !== job.url) {
+        job.url = targetUrl;
+      }
+
+      const runtimeOverrides: MediaRuntimeOverrides = {
+        cookiesFilePath: this.cookiesFilePath,
+        cookiesDir: this.cookiesDir,
+        cookiesTempDir: this.cookiesTempDir,
+        ytPotProviderUrl: this.ytPotProviderUrl,
+      };
+
+      // Step 1: Inspect metadata first (reusing fresh recent inspect cache if available,
+      // and always forwarding PO Token provider + cookies config + normalized YouTube URL)
+      const metadata = await this.engine.inspect(targetUrl, {
+        ...runtimeOverrides,
+        preferCache: true,
+      });
       if (this.cancelledIds.has(job.id)) {
         await this.cleanupPartialFiles(job.id);
         return;
@@ -420,14 +454,16 @@ export class JobQueueManager {
 
       this.emitJobUpdate(job);
 
-      // Step 2: Execute bounded download via MediaEngine
+      // Step 2: Execute bounded download via MediaEngine with the exact same
+      // normalized URL, PO Token provider URL, and temp-copy cookies configuration
       const handle = this.engine.startDownload({
         jobId: job.id,
-        url: job.url,
+        url: targetUrl,
         format: job.format,
         mediaKind: metadata.mediaKind,
         downloadsDir: this.downloadsDir,
         timeoutMs: this.jobTimeoutMs,
+        ...runtimeOverrides,
         onProgress: (progress) => {
           if (this.cancelledIds.has(job.id)) return;
           job.phase = progress.phase;

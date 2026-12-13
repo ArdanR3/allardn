@@ -186,15 +186,6 @@ export function JobQueueTable({
                         <p className="truncate text-sm font-semibold">
                           {job.title ?? job.url}
                         </p>
-                        {job.errorMessage && job.status === "failed" && (
-                          <p
-                            className={`truncate text-[11px] ${
-                              isHovered ? "text-white/90" : "text-[var(--status-err-fg)]"
-                            }`}
-                          >
-                            {job.errorMessage}
-                          </p>
-                        )}
                       </div>
                     </div>
 
@@ -342,6 +333,21 @@ export function JobQueueTable({
                         </>
                       )}
                     </div>
+
+                    {/* Full non-truncated diagnostic error message for failed jobs */}
+                    {job.errorMessage && job.status === "failed" && (
+                      <div
+                        data-testid={`job-error-${job.id}`}
+                        title={job.errorMessage}
+                        className={`col-span-12 ml-7 mt-1 border-l-2 pl-3 text-[11.5px] leading-relaxed whitespace-normal break-words ${
+                          isHovered
+                            ? "border-white/75 text-white/95"
+                            : "border-[var(--status-err-border)] text-[var(--status-err-fg)]"
+                        }`}
+                      >
+                        {job.errorMessage}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -388,6 +394,15 @@ export function JobQueueTable({
                   <p className="mt-2 truncate text-sm font-semibold text-[var(--ink-primary)]">
                     {job.title ?? job.url}
                   </p>
+
+                  {job.errorMessage && job.status === "failed" && (
+                    <p
+                      title={job.errorMessage}
+                      className="mt-2 border-l-2 border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[11.5px] leading-relaxed whitespace-normal break-words text-[var(--status-err-fg)]"
+                    >
+                      {job.errorMessage}
+                    </p>
+                  )}
 
                   {isActive && (
                     <div className="mt-2.5">

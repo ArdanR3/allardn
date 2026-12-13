@@ -43,7 +43,7 @@ allardn/
 ├── apps/api/              # Fastify REST + SSE + Anti-SSRF Preview Proxy (Range 206 & Images), yt-dlp + gallery-dl + FFmpeg
 ├── apps/web/              # Next.js 15 Broadcast Editorial UI (Light/Obsidian switch, Crimson Rail, Diagonal Wipe, Showcase & Lightbox)
 ├── tests/
-│   ├── unit/              # 54 unit test Vitest (validator, temp-copy cookies, PO Token args, yt-dlp/gallery-dl, preview proxy, ZIP, CORS/URL, queue, API)
+│   ├── unit/              # 60 unit test Vitest (validator, temp-copy cookies, PO Token args, YouTube fallback, yt-dlp/gallery-dl, preview proxy, ZIP, CORS/URL, queue, API)
 │   └── e2e/               # 4 suite E2E deterministik Playwright (theme switch, showcase player, full video/lightbox preview, MP4/MP3/ZIP SSE)
 ├── docs/screenshots/      # Tangkapan layar verifikasi desktop & mobile
 ├── docker-compose.yml     # Orkestrasi produksi dengan named volumes & healthcheck
@@ -173,7 +173,7 @@ docker compose build --no-cache api && docker compose up -d api
 
 ```text
 npm run typecheck   # TypeScript strict di packages/shared, apps/api, apps/web
-npm test            # 54 unit test Vitest (URL validator, temp-copy cookies, PO Token args, Shorts, TikTok H.264, X MP4, on-demand muxer, Range 206, queue, API)
+npm test            # 60 unit test Vitest (URL validator, temp-copy cookies, PO Token args, YouTube fallback, Shorts, TikTok H.264, X MP4, on-demand muxer, Range 206, queue, API)
 npm run build       # Build shared, Fastify API, dan Next.js 15 standalone
 npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, video/lightbox/thumb proxy, MP4/MP3/ZIP SSE, 0 console error)
 ```

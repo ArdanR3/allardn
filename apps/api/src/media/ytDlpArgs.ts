@@ -1,5 +1,84 @@
 import fs from "node:fs";
-import { isAudioFormat, isPhotoFormat, type MediaFormat, type Platform } from "@allardn/shared";
+import {
+  isAudioFormat,
+  isPhotoFormat,
+  validateMediaUrl,
+  type MediaFormat,
+  type Platform,
+} from "@allardn/shared";
+
+/**
+ * Rewrites YouTube Shorts URLs (`/shorts/VIDEO_ID`) into standard `https://www.youtube.com/watch?v=VIDEO_ID`
+ * so both inspect and download pipelines share the exact same canonical YouTube target URL.
+ */
+export function normalizeYouTubeShortsUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "youtube.com" ||
+      host === "www.youtube.com" ||
+      host === "m.youtube.com" ||
+      host === "music.youtube.com"
+    ) {
+      const shortsMatch = parsed.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{6,32})(?:\/.*)?$/);
+      if (shortsMatch?.[1]) {
+        return `https://www.youtube.com/watch?v=${shortsMatch[1]}`;
+      }
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function inferPlatformFromUrl(url: string): Platform | undefined {
+  const validated = validateMediaUrl(url);
+  return validated.valid ? validated.platform : undefined;
+}
+
+/**
+ * Splits any semicolon-joined multi-namespace extractor args (e.g.
+ * `youtube:player_client=web;youtubepot-bgutilhttp:base_url=...`) into separate
+ * `--extractor-args` values while keeping same-extractor parameters intact
+ * (e.g. `youtube:player_client=web,mweb;player_skip=webpage`), and safely appends
+ * `youtubepot-bgutilhttp:base_url=<url>` for YouTube without overwriting other flags.
+ */
+export function buildYtDlpExtractorArgs(
+  platform: Platform | undefined,
+  extractorArgs?: string[],
+  ytPotProviderUrl?: string
+): string[] {
+  const resolvedExtractorArgs: string[] = [];
+
+  if (extractorArgs && extractorArgs.length > 0) {
+    for (const rawArg of extractorArgs) {
+      const trimmed = rawArg.trim();
+      if (!trimmed) continue;
+      // Split only when a semicolon starts a NEW `<extractor_key>:` namespace
+      const segments = trimmed.split(/;(?=\s*[A-Za-z0-9_-]+:)/);
+      for (const seg of segments) {
+        const cleaned = seg.trim();
+        if (cleaned) {
+          resolvedExtractorArgs.push(cleaned);
+        }
+      }
+    }
+  }
+
+  const potUrl =
+    platform === "youtube" ? normalizePotProviderUrl(ytPotProviderUrl) : undefined;
+  if (potUrl) {
+    const hasExplicitPotArg = resolvedExtractorArgs.some((arg) =>
+      /(?:^|;)\s*youtubepot-bgutilhttp:/i.test(arg)
+    );
+    if (!hasExplicitPotArg) {
+      resolvedExtractorArgs.push(`youtubepot-bgutilhttp:base_url=${potUrl}`);
+    }
+  }
+
+  return resolvedExtractorArgs;
+}
 
 export interface CookiesOptions {
   cookiesFilePath?: string;
@@ -84,7 +163,13 @@ const FORMAT_ARGS: Record<VideoOrAudioFormat, readonly string[]> = {
   mp3_128: ["-x", "--audio-format", "mp3", "--audio-quality", "128K"],
 };
 
-function appendRuntimeOptions(args: string[], options?: CookiesOptions): void {
+function appendRuntimeOptions(
+  args: string[],
+  targetUrl: string,
+  options?: CookiesOptions
+): void {
+  const effectivePlatform = options?.platform ?? inferPlatformFromUrl(targetUrl);
+
   if (options?.impersonate) {
     args.push("--impersonate", options.impersonate);
   } else if (options?.platform === "tiktok" && options.impersonate !== "") {
@@ -95,30 +180,13 @@ function appendRuntimeOptions(args: string[], options?: CookiesOptions): void {
     args.push("--user-agent", options.userAgent.trim());
   }
 
-  const resolvedExtractorArgs: string[] = [];
-  if (options?.extractorArgs && options.extractorArgs.length > 0) {
-    for (const extArg of options.extractorArgs) {
-      const cleaned = extArg.trim();
-      if (cleaned) {
-        resolvedExtractorArgs.push(cleaned);
-      }
-    }
-  }
+  const resolvedExtractorArgs = buildYtDlpExtractorArgs(
+    effectivePlatform,
+    options?.extractorArgs,
+    options?.ytPotProviderUrl
+  );
 
-  // Merge bgutil PO Token provider extractor-args for YouTube without overwriting other extractor args
-  const potUrl =
-    options?.platform === "youtube"
-      ? normalizePotProviderUrl(options.ytPotProviderUrl)
-      : undefined;
-  if (potUrl) {
-    const hasExplicitPotArg = resolvedExtractorArgs.some((arg) =>
-      arg.toLowerCase().startsWith("youtubepot-bgutilhttp:")
-    );
-    if (!hasExplicitPotArg) {
-      resolvedExtractorArgs.push(`youtubepot-bgutilhttp:base_url=${potUrl}`);
-    }
-  }
-
+  // Emit each extractor namespace as its own `--extractor-args` flag for full yt-dlp + bgutil compatibility
   for (const extArg of resolvedExtractorArgs) {
     args.push("--extractor-args", extArg);
   }
@@ -133,6 +201,7 @@ function appendRuntimeOptions(args: string[], options?: CookiesOptions): void {
 }
 
 export function buildInspectArgs(url: string, options?: CookiesOptions): string[] {
+  const targetUrl = normalizeYouTubeShortsUrl(url);
   const args: string[] = [
     "--dump-single-json",
     "--no-playlist",
@@ -141,8 +210,8 @@ export function buildInspectArgs(url: string, options?: CookiesOptions): string[
     "--skip-download",
   ];
 
-  appendRuntimeOptions(args, options);
-  args.push("--", url);
+  appendRuntimeOptions(args, targetUrl, options);
+  args.push("--", targetUrl);
   return args;
 }
 
@@ -150,6 +219,7 @@ export function buildDownloadArgs(params: BuildDownloadArgsParams): string[] {
   if (isPhotoFormat(params.format)) {
     throw new Error(`Format foto '${params.format}' tidak diproses oleh buildDownloadArgs video/audio.`);
   }
+  const targetUrl = normalizeYouTubeShortsUrl(params.url);
   const args: string[] = [
     "--no-playlist",
     "--no-exec",
@@ -166,20 +236,25 @@ export function buildDownloadArgs(params: BuildDownloadArgsParams): string[] {
     "after_move:ALLARDN_FILE|%(filepath)s",
   ];
 
-  appendRuntimeOptions(args, params);
-  args.push("--", params.url);
+  appendRuntimeOptions(args, targetUrl, params);
+  args.push("--", targetUrl);
   return args;
 }
+
+export const buildYtDlpArgs = buildDownloadArgs;
 
 export function buildYtDlpThumbnailArgs(params: {
   url: string;
   outputTemplate: string;
   platform?: Platform;
   impersonate?: string;
+  userAgent?: string;
+  extractorArgs?: string[];
   ytPotProviderUrl?: string;
   cookiesFilePath?: string;
   cookiesFileExists?: (filePath: string) => boolean;
 }): string[] {
+  const targetUrl = normalizeYouTubeShortsUrl(params.url);
   const args: string[] = [
     "--no-playlist",
     "--no-exec",
@@ -189,8 +264,8 @@ export function buildYtDlpThumbnailArgs(params: {
     "-o",
     params.outputTemplate,
   ];
-  appendRuntimeOptions(args, params);
-  args.push("--", params.url);
+  appendRuntimeOptions(args, targetUrl, params);
+  args.push("--", targetUrl);
   return args;
 }
 
