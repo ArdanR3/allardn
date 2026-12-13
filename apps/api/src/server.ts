@@ -1,11 +1,14 @@
 import "dotenv/config";
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
+import { PreviewTokenStore } from "./media/previewStore.js";
 import { YtDlpMediaEngine } from "./media/ytDlpRunner.js";
 import { JobQueueManager } from "./queue/jobQueue.js";
 
 async function main(): Promise<void> {
   const config = loadApiConfig();
+  const previewStore = new PreviewTokenStore({ ttlMs: 15 * 60 * 1000, maxEntries: 200 });
+  previewStore.startCleanupTimer();
 
   const engine = new YtDlpMediaEngine({
     ytDlpBin: config.ytDlpBin,
@@ -13,6 +16,7 @@ async function main(): Promise<void> {
     ffmpegBin: config.ffmpegBin,
     maxPhotosPerJob: config.maxPhotosPerJob,
     cookiesFilePath: config.cookiesFilePath,
+    previewStore,
   });
 
   const queue = new JobQueueManager({
@@ -28,10 +32,11 @@ async function main(): Promise<void> {
   await queue.init();
   queue.startCleanupTimer();
 
-  const app = await buildApp({ config, engine, queue, logger: true });
+  const app = await buildApp({ config, engine, queue, previewStore, logger: true });
 
   const shutdown = async (signal: string) => {
     app.log.info(`Received ${signal}, shutting down AllArdn API...`);
+    previewStore.stopCleanupTimer();
     await queue.shutdown();
     await app.close();
     process.exit(0);

@@ -36,6 +36,12 @@ import {
   buildYtDlpThumbnailArgs,
   isAudioFormat,
 } from "./ytDlpArgs.js";
+import {
+  isSafeUpstreamPreviewUrl,
+  sanitizeUpstreamHeaders,
+  type PreviewStreamTarget,
+  type PreviewTokenStore,
+} from "./previewStore.js";
 
 export interface StartDownloadParams {
   jobId: string;
@@ -77,22 +83,167 @@ export interface YtDlpMediaEngineOptions {
   cookiesFilePath?: string;
   inspectTimeoutMs?: number;
   convertImage?: ConvertImageFn;
+  previewStore?: PreviewTokenStore;
 }
 
-interface RawYtDlpFormat {
+export interface RawYtDlpFormat {
+  url?: unknown;
+  ext?: unknown;
+  protocol?: unknown;
   height?: unknown;
   vcodec?: unknown;
   acodec?: unknown;
+  tbr?: unknown;
+  http_headers?: unknown;
 }
 
-interface RawYtDlpMetadata {
+export interface RawYtDlpMetadata {
   title?: unknown;
   uploader?: unknown;
   channel?: unknown;
   creator?: unknown;
   duration?: unknown;
   thumbnail?: unknown;
+  url?: unknown;
+  ext?: unknown;
+  protocol?: unknown;
+  vcodec?: unknown;
+  acodec?: unknown;
+  http_headers?: unknown;
   formats?: unknown;
+}
+
+function isDirectHttpProtocol(protocol: unknown): boolean {
+  if (typeof protocol !== "string" || protocol.trim() === "") return true;
+  const p = protocol.toLowerCase();
+  return p === "https" || p === "http";
+}
+
+function inferMimeType(ext: unknown, isAudioOnly: boolean): string {
+  const clean = typeof ext === "string" ? ext.toLowerCase().trim() : "";
+  if (isAudioOnly) {
+    if (clean === "m4a" || clean === "mp4") return "audio/mp4";
+    if (clean === "webm") return "audio/webm";
+    if (clean === "mp3") return "audio/mpeg";
+    return "audio/mp4";
+  }
+  if (clean === "webm") return "video/webm";
+  return "video/mp4";
+}
+
+export function selectBestProgressivePreview(
+  meta: RawYtDlpMetadata
+): { kind: "video" | "audio"; stream: PreviewStreamTarget } | null {
+  const baseHeaders = sanitizeUpstreamHeaders(meta.http_headers);
+  const rawFormats: RawYtDlpFormat[] = Array.isArray(meta.formats)
+    ? (meta.formats as RawYtDlpFormat[])
+    : [];
+
+  const progressiveVideo: Array<{
+    url: string;
+    height: number;
+    ext: string;
+    tbr: number;
+    headers: Record<string, string>;
+  }> = [];
+
+  const progressiveAudio: Array<{
+    url: string;
+    ext: string;
+    tbr: number;
+    headers: Record<string, string>;
+  }> = [];
+
+  for (const fmt of rawFormats) {
+    if (typeof fmt?.url !== "string" || !isSafeUpstreamPreviewUrl(fmt.url)) continue;
+    if (!isDirectHttpProtocol(fmt.protocol)) continue;
+
+    const vcodec = typeof fmt.vcodec === "string" ? fmt.vcodec.toLowerCase() : "";
+    const acodec = typeof fmt.acodec === "string" ? fmt.acodec.toLowerCase() : "";
+    const hasVideo = vcodec !== "" && vcodec !== "none";
+    const hasAudio = acodec !== "" && acodec !== "none";
+    const ext = typeof fmt.ext === "string" ? fmt.ext.toLowerCase() : "mp4";
+    const tbr = typeof fmt.tbr === "number" && Number.isFinite(fmt.tbr) ? fmt.tbr : 0;
+    const height = typeof fmt.height === "number" && Number.isFinite(fmt.height) ? fmt.height : 0;
+    const headers = {
+      ...baseHeaders,
+      ...sanitizeUpstreamHeaders(fmt.http_headers),
+    };
+
+    if (hasVideo && hasAudio) {
+      progressiveVideo.push({ url: fmt.url, height, ext, tbr, headers });
+    } else if (!hasVideo && hasAudio && (ext === "m4a" || ext === "mp3" || ext === "webm" || ext === "mp4")) {
+      progressiveAudio.push({ url: fmt.url, ext, tbr, headers });
+    }
+  }
+
+  if (progressiveVideo.length > 0) {
+    // Score candidates: prefer MP4 progressive between 360p and 720p closest to 720p
+    const score = (c: { height: number; ext: string; tbr: number }) => {
+      const mp4Bonus = c.ext === "mp4" ? 1000 : 0;
+      let resScore = 0;
+      if (c.height >= 360 && c.height <= 720) {
+        resScore = 500 + c.height; // 720p beats 480p beats 360p
+      } else if (c.height > 720) {
+        resScore = 400 - Math.min(300, (c.height - 720) / 4); // prefer closest to 720p if >720p
+      } else {
+        resScore = 200 + c.height;
+      }
+      return mp4Bonus + resScore + Math.min(50, c.tbr / 100);
+    };
+
+    progressiveVideo.sort((a, b) => score(b) - score(a));
+    const best = progressiveVideo[0]!;
+    return {
+      kind: "video",
+      stream: {
+        url: best.url,
+        headers: best.headers,
+        mimeType: inferMimeType(best.ext, false),
+        canSeek: true,
+      },
+    };
+  }
+
+  // Fallback: top-level direct progressive URL (common on X / TikTok / Facebook single-stream extractors)
+  if (
+    typeof meta.url === "string" &&
+    isSafeUpstreamPreviewUrl(meta.url) &&
+    isDirectHttpProtocol(meta.protocol)
+  ) {
+    const vcodec = typeof meta.vcodec === "string" ? meta.vcodec.toLowerCase() : "";
+    const isAudioOnly = vcodec === "none";
+    return {
+      kind: isAudioOnly ? "audio" : "video",
+      stream: {
+        url: meta.url,
+        headers: baseHeaders,
+        mimeType: inferMimeType(meta.ext, isAudioOnly),
+        canSeek: true,
+      },
+    };
+  }
+
+  if (progressiveAudio.length > 0) {
+    progressiveAudio.sort((a, b) => {
+      const aMp4 = a.ext === "m4a" || a.ext === "mp4" || a.ext === "mp3" ? 1 : 0;
+      const bMp4 = b.ext === "m4a" || b.ext === "mp4" || b.ext === "mp3" ? 1 : 0;
+      if (aMp4 !== bMp4) return bMp4 - aMp4;
+      return b.tbr - a.tbr;
+    });
+    const bestAudio = progressiveAudio[0]!;
+    return {
+      kind: "audio",
+      stream: {
+        url: bestAudio.url,
+        headers: bestAudio.headers,
+        mimeType: inferMimeType(bestAudio.ext, true),
+        canSeek: true,
+      },
+    };
+  }
+
+  return null;
 }
 
 function runQuickVersionCheck(bin: string, args: string[], timeoutMs = 4000): Promise<BinaryHealth> {
@@ -188,6 +339,7 @@ export class YtDlpMediaEngine implements MediaEngine {
   private readonly cookiesFilePath?: string;
   private readonly inspectTimeoutMs: number;
   private readonly convertImage?: ConvertImageFn;
+  private readonly previewStore?: PreviewTokenStore;
 
   constructor(options: YtDlpMediaEngineOptions) {
     this.ytDlpBin = options.ytDlpBin;
@@ -197,6 +349,7 @@ export class YtDlpMediaEngine implements MediaEngine {
     this.cookiesFilePath = options.cookiesFilePath;
     this.inspectTimeoutMs = options.inspectTimeoutMs ?? 30_000;
     this.convertImage = options.convertImage;
+    this.previewStore = options.previewStore;
   }
 
   public async checkBinaries(): Promise<{
@@ -284,6 +437,19 @@ export class YtDlpMediaEngine implements MediaEngine {
         ? Math.round(meta.duration)
         : null;
 
+    const selectedPreview = selectBestProgressivePreview(meta);
+    const preview = this.previewStore
+      ? selectedPreview
+        ? this.previewStore.register({
+            kind: selectedPreview.kind,
+            videoStream: selectedPreview.stream,
+          })
+        : this.previewStore.register({
+            kind: "none",
+            note: "Sumber memakai stream DASH/HLS terpisah tanpa MP4 progresif langsung. Pilih format MP4/MP3 untuk mengunduh penuh.",
+          })
+      : undefined;
+
     return {
       platform,
       normalizedUrl,
@@ -295,6 +461,7 @@ export class YtDlpMediaEngine implements MediaEngine {
       thumbnail: sanitizeThumbnail(meta.thumbnail),
       availableFormats: buildAvailableFormats(meta.formats),
       availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
+      ...(preview ? { preview } : {}),
     };
   }
 
@@ -315,6 +482,20 @@ export class YtDlpMediaEngine implements MediaEngine {
     );
 
     const parsed = parseGalleryDlDumpJson(stdout);
+    const preview = this.previewStore
+      ? this.previewStore.register({
+          kind: parsed.imageUrls.length > 0 ? "images" : "none",
+          images: parsed.imageUrls.map((url) => ({
+            url,
+            headers: parsed.httpHeaders,
+          })),
+          note:
+            parsed.imageUrls.length === 0
+              ? "Slide foto tidak menyediakan URL pratinjau langsung. Gunakan tombol Unduh untuk mengambil arsip penuh."
+              : undefined,
+        })
+      : undefined;
+
     return {
       platform,
       normalizedUrl,
@@ -326,6 +507,7 @@ export class YtDlpMediaEngine implements MediaEngine {
       thumbnail: parsed.thumbnail,
       availableFormats: [],
       availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
+      ...(preview ? { preview } : {}),
     };
   }
 

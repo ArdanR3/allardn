@@ -18,6 +18,8 @@ export interface ParsedGalleryMetadata {
   thumbnail: string | null;
   photoCount: number;
   mediaKind: Extract<MediaKind, "photo" | "carousel">;
+  imageUrls: string[];
+  httpHeaders: Record<string, string>;
 }
 
 function appendCookiesIfPresent(args: string[], options?: CookiesOptions): void {
@@ -143,6 +145,33 @@ export function parseGalleryDlDumpJson(stdout: string): ParsedGalleryMetadata {
   let uploader: string | null = null;
   let thumbnail: string | null = null;
   let photoCount = 0;
+  const imageUrls: string[] = [];
+  const seenImageUrls = new Set<string>();
+  const httpHeaders: Record<string, string> = {};
+
+  const pushImageUrl = (rawUrl: unknown) => {
+    const clean = sanitizeImageUrl(rawUrl);
+    if (!clean || seenImageUrls.has(clean)) return;
+    seenImageUrls.add(clean);
+    imageUrls.push(clean);
+    if (!thumbnail) {
+      thumbnail = clean;
+    }
+  };
+
+  const captureHeaders = (meta: Record<string, unknown>) => {
+    if (meta._http_headers && typeof meta._http_headers === "object" && !Array.isArray(meta._http_headers)) {
+      for (const [k, v] of Object.entries(meta._http_headers as Record<string, unknown>)) {
+        if (typeof v === "string" && !httpHeaders[k]) {
+          httpHeaders[k] = v;
+        }
+      }
+    }
+    const referer = pickString(meta, ["post_url", "webpage_url", "referer"]);
+    if (referer && !httpHeaders["Referer"]) {
+      httpHeaders["Referer"] = referer;
+    }
+  };
 
   for (const entry of items) {
     if (Array.isArray(entry)) {
@@ -152,17 +181,17 @@ export function parseGalleryDlDumpJson(stdout: string): ParsedGalleryMetadata {
         const meta = entry[1] as Record<string, unknown>;
         title ??= pickString(meta, ["description", "caption", "title", "content", "post_text"]);
         uploader ??= pickString(meta, ["username", "author", "uploader", "fullname", "nick"]);
+        captureHeaders(meta);
       } else if (code === 3) {
         photoCount += 1;
-        if (!thumbnail) {
-          thumbnail = sanitizeImageUrl(entry[1]);
-        }
+        pushImageUrl(entry[1]);
         if (entry[2] && typeof entry[2] === "object") {
           const meta = entry[2] as Record<string, unknown>;
           title ??= pickString(meta, ["description", "caption", "title", "content", "filename"]);
           uploader ??= pickString(meta, ["username", "author", "uploader", "fullname", "nick"]);
-          if (!thumbnail) {
-            thumbnail = sanitizeImageUrl(meta.thumbnail ?? meta.url);
+          captureHeaders(meta);
+          if (!sanitizeImageUrl(entry[1])) {
+            pushImageUrl(meta.url ?? meta.thumbnail);
           }
         }
       }
@@ -171,9 +200,8 @@ export function parseGalleryDlDumpJson(stdout: string): ParsedGalleryMetadata {
       photoCount += 1;
       title ??= pickString(meta, ["description", "caption", "title", "content", "filename"]);
       uploader ??= pickString(meta, ["username", "author", "uploader", "fullname", "nick"]);
-      if (!thumbnail) {
-        thumbnail = sanitizeImageUrl(meta.url ?? meta.thumbnail);
-      }
+      captureHeaders(meta);
+      pushImageUrl(meta.url ?? meta.thumbnail);
     }
   }
 
@@ -192,5 +220,7 @@ export function parseGalleryDlDumpJson(stdout: string): ParsedGalleryMetadata {
     thumbnail,
     photoCount,
     mediaKind: photoCount > 1 ? "carousel" : "photo",
+    imageUrls,
+    httpHeaders,
   };
 }

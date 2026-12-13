@@ -18,9 +18,10 @@
 
 ```mermaid
 flowchart LR
-  Web["Next.js 15 Broadcast Studio UI (apps/web :3000)"] <-->|"REST + SSE EventSource"| API["Fastify API (apps/api :4000)"]
+  Web["Next.js 15 Broadcast Editorial UI (apps/web :3000)"] <-->|"REST + SSE + Range 206 Preview"| API["Fastify API (apps/api :4000)"]
   Shared["@allardn/shared (Zod + 5-Platform Whitelist)"] -.-> Web
   Shared -.-> API
+  API --> Preview["Anti-SSRF Preview Proxy (TTL 15m, Range 206 + Images)"]
   API --> Queue["Bounded Job Queue (Max 2 Concurrent, TTL 60m)"]
   Queue --> History["Atomic history.json (Docker Volume / OS Temp)"]
   Queue --> YtDlp["yt-dlp (Video, Audio, Cover HD)"]
@@ -36,11 +37,11 @@ flowchart LR
 ```text
 allardn/
 ├── packages/shared/       # Skema Zod bersama (Video, Audio, Foto/Carousel) & URL whitelist 5 platform
-├── apps/api/              # Fastify REST + SSE API, yt-dlp + gallery-dl + FFmpeg + fflate ZIP, Dockerfile
-├── apps/web/              # Next.js 15 Broadcast Studio UI (standalone, Framer Motion, SSE), Dockerfile
+├── apps/api/              # Fastify REST + SSE + Anti-SSRF Preview Proxy (Range 206 & Images), yt-dlp + gallery-dl + FFmpeg
+├── apps/web/              # Next.js 15 Broadcast Editorial UI (Light/Obsidian switch, Crimson Rail, Diagonal Wipe, Showcase & Lightbox)
 ├── tests/
-│   ├── unit/              # 33 unit test Vitest (validator, yt-dlp/gallery-dl args, ZIP packager, CORS/URL, queue, API, UI)
-│   └── e2e/               # Suite E2E deterministik Playwright (MP4, MP3, Carousel IMG/ZIP, Menu Overlay)
+│   ├── unit/              # 37 unit test Vitest (validator, yt-dlp/gallery-dl, preview token/proxy Range 206, ZIP, CORS/URL, queue, API)
+│   └── e2e/               # 4 suite E2E deterministik Playwright (theme switch, showcase player, full video/lightbox preview, MP4/MP3/ZIP SSE)
 ├── docs/screenshots/      # Tangkapan layar verifikasi desktop & mobile
 ├── docker-compose.yml     # Orkestrasi produksi dengan named volumes & healthcheck
 └── .github/workflows/ci.yml
@@ -105,6 +106,8 @@ Setelah container sehat, buka:
 - **Strict 5-Platform Hostname Whitelist (`@allardn/shared`):** Hanya mengizinkan protokol `https:` dan `http:` untuk daftar domain resmi 5 platform. Menolak kredensial (`user:pass@`), port kustom, IP mentah (`127.0.0.1`, `169.254.169.254`, `[::1]`), `localhost`, karakter kontrol, dan argumen diawali `-`.
 - **Anti-Command Injection:** Seluruh eksekusi `yt-dlp`, `gallery-dl`, dan `FFmpeg` dijalankan via `child_process.spawn(..., { shell: false })` dengan flag aman (`--no-playlist`, `--no-exec`, `--restrict-filenames`, `--range 1-30`) serta pemisah `--` tepat sebelum URL target.
 - **Smart Inspect Fallback & Auto-Packaging Foto/Carousel:** Saat URL berupa postingan foto atau carousel (misal TikTok `/photo/` atau post foto IG/X/FB), inspeksi otomatis beralih ke `gallery-dl --dump-json`. Hasil 1 foto dikirim langsung sebagai gambar (`.webp`/`.jpg`/`.png`), sedangkan carousel (>1 foto, batas `MAX_PHOTOS_PER_JOB=30`) otomatis dikemas ke 1 arsip `.zip` lintas-OS menggunakan `fflate`.
+- **Anti-SSRF Full Streaming & Photo Preview Proxy (`/api/preview/*`):** Token ephemeral 15 menit menyimpan target stream/gambar tervalidasi di memori tanpa menerima URL mentah dari client. Mendukung penerusan header `Range` (`206 Partial Content`) untuk *seeking* video penuh serta pratinjau galeri carousel resolusi penuh dengan validasi DNS, blokir IP privat/metadata pada setiap hop redirect, penolakan SVG, dan pembatalan stream otomatis saat koneksi ditutup.
+- **Broadcast Editorial Motion UI (v3):** Tema default **Editorial Light** dengan tombol switch **Obsidian Dark** (`localStorage`), Permanent Crimson Left Rail, Crimson Overlay Drawer, Diagonal Vector Wipe (`prefers-reduced-motion` compliant), 5-Platform Tilted Showcase Carousel, Interactive Hover-Preview Queue Table, dan Bottom DAW Status Bar.
 - **Path Traversal Guard:** Pengiriman file (`GET /api/jobs/:id/file`) memvalidasi resolusi jalur ketat di dalam `DOWNLOADS_DIR`, memblokir `../`, pemisah subdirektori, dan null byte, serta mengirim `Content-Disposition: attachment` yang tersanitasi dan `X-Content-Type-Options: nosniff`.
 - **Bounded Queue & Auto-Cleanup TTL:** Membatasi konkurensi (`MAX_CONCURRENT_JOBS=2`), batas durasi maksimal (`MAX_DURATION_SECONDS=3600`), pembatalan proses aktif beserta penghapusan folder/file parsial, penyimpanan atomik `history.json`, dan pembersihan otomatis file kedaluwarsa setelah 60 menit (`FILE_TTL_MINUTES=60`).
 - **Container Non-Root:** Baik container `api` maupun `web` berjalan sebagai pengguna non-root (`appuser`) dengan image multi-stage `node:22-slim` dan Next.js `output: "standalone"`.
@@ -163,9 +166,9 @@ docker compose build --no-cache api && docker compose up -d api
 
 ```bash
 npm run typecheck   # TypeScript strict di packages/shared, apps/api, apps/web
-npm test            # 33 unit test Vitest (URL validator, yt-dlp/gallery-dl args, ZIP packager, CORS/URL, queue, API, UI)
+npm test            # 37 unit test Vitest (URL validator, preview token/Range 206 proxy, yt-dlp/gallery-dl, ZIP, CORS/URL, queue, API)
 npm run build       # Build shared, Fastify API, dan Next.js 15 standalone
-npm run test:e2e    # Suite E2E deterministik Playwright (MP4, MP3, Carousel IMG/ZIP, Menu Overlay, 0 console error)
+npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, video/lightbox preview, MP4/MP3/ZIP SSE, 0 console error)
 ```
 
 ---

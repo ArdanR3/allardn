@@ -11,6 +11,11 @@ import {
   type JobProgressEvent,
 } from "@allardn/shared";
 import { isAllowedCorsOrigin, type ApiConfig } from "./config.js";
+import {
+  createPreviewProxyHandlers,
+  type PreviewFetchFn,
+} from "./media/previewProxy.js";
+import { PreviewTokenStore, type DnsLookupFn } from "./media/previewStore.js";
 import type { MediaEngine } from "./media/ytDlpRunner.js";
 import type { JobQueueManager } from "./queue/jobQueue.js";
 
@@ -18,6 +23,9 @@ export interface BuildAppDeps {
   config: ApiConfig;
   engine: MediaEngine;
   queue: JobQueueManager;
+  previewStore?: PreviewTokenStore;
+  previewFetch?: PreviewFetchFn;
+  previewDnsLookup?: DnsLookupFn;
   logger?: boolean;
 }
 
@@ -25,6 +33,12 @@ const uuidParamSchema = z.string().uuid("ID job harus berupa UUID valid.");
 
 export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   const { config, engine, queue } = deps;
+  const previewStore = deps.previewStore ?? new PreviewTokenStore();
+  const previewProxy = createPreviewProxyHandlers({
+    store: previewStore,
+    fetchFn: deps.previewFetch,
+    dnsLookup: deps.previewDnsLookup,
+  });
   const startedAtMs = Date.now();
 
   const app = Fastify({
@@ -36,8 +50,14 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     origin: (origin, callback) => {
       callback(null, isAllowedCorsOrigin(origin, config.corsOrigin));
     },
-    methods: ["GET", "POST", "DELETE", "OPTIONS"],
-    exposedHeaders: ["Content-Disposition", "Content-Length", "Content-Type"],
+    methods: ["GET", "HEAD", "POST", "DELETE", "OPTIONS"],
+    exposedHeaders: [
+      "Content-Disposition",
+      "Content-Length",
+      "Content-Type",
+      "Content-Range",
+      "Accept-Ranges",
+    ],
   });
 
   app.get("/api/health", async (_request, reply) => {
@@ -237,6 +257,15 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
 
     return reply.status(200).send({ deleted: true, id: idParsed.data });
   });
+
+  app.get<{ Params: { token: string } }>(
+    "/api/preview/stream/:token",
+    previewProxy.handleStream
+  );
+  app.get<{ Params: { token: string; index: string } }>(
+    "/api/preview/image/:token/:index",
+    previewProxy.handleImage
+  );
 
   return app;
 }

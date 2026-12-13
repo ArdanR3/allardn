@@ -62,6 +62,20 @@ export const InspectRequestSchema = z.object({
 });
 export type InspectRequest = z.infer<typeof InspectRequestSchema>;
 
+export const PREVIEW_KINDS = ["video", "images", "audio", "none"] as const;
+export const PreviewKindSchema = z.enum(PREVIEW_KINDS);
+export type PreviewKind = z.infer<typeof PreviewKindSchema>;
+
+export const InspectPreviewSchema = z.object({
+  token: z.string().min(1),
+  kind: PreviewKindSchema,
+  videoStreamUrl: z.string().optional(),
+  imageUrls: z.array(z.string()).optional(),
+  canSeek: z.boolean().optional(),
+  note: z.string().optional(),
+});
+export type InspectPreview = z.infer<typeof InspectPreviewSchema>;
+
 export const InspectResponseSchema = z.object({
   platform: PlatformSchema,
   normalizedUrl: z.string().url(),
@@ -73,6 +87,7 @@ export const InspectResponseSchema = z.object({
   thumbnail: z.string().url().nullable(),
   availableFormats: z.array(FormatOptionSchema),
   availablePhotoFormats: z.array(FormatOptionSchema),
+  preview: InspectPreviewSchema.optional(),
 });
 export type InspectResponse = z.infer<typeof InspectResponseSchema>;
 

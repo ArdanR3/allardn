@@ -83,7 +83,7 @@ export function EngineStatusPill({
         <div
           role="dialog"
           aria-label="Detail status engine media lokal"
-          className="absolute right-0 z-30 mt-2.5 w-[320px] max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-[0_18px_48px_rgba(0,0,0,0.65)]"
+          className="absolute right-0 z-30 mt-2.5 w-[320px] max-w-[calc(100vw-2rem)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-float)]"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-2.5">
             <span className="font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
@@ -104,8 +104,8 @@ export function EngineStatusPill({
                 Backend Fastify belum merespons.
               </p>
               <p>
-                Jalankan <code className="font-mono-tech text-white">npm run dev</code> atau{" "}
-                <code className="font-mono-tech text-white">docker compose up --build</code> untuk
+                Jalankan <code className="font-mono-tech text-[var(--ink-primary)]">npm run dev</code> atau{" "}
+                <code className="font-mono-tech text-[var(--ink-primary)]">docker compose up --build</code> untuk
                 menyalakan API port 4000.
               </p>
             </div>
@@ -152,7 +152,7 @@ export function EngineStatusPill({
               </div>
               <div className="flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-2">
                 <dt className="text-[var(--ink-secondary)]">Slot Antrean</dt>
-                <dd className="font-mono-tech text-white">
+                <dd className="font-mono-tech text-[var(--ink-primary)]">
                   {health?.queue.activeCount ?? 0}/{health?.queue.maxConcurrent ?? 2} aktif ·{" "}
                   {health?.queue.queuedCount ?? 0} antre
                 </dd>

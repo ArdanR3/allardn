@@ -3,12 +3,20 @@ import type { DownloadJob, MediaFormat } from "@allardn/shared";
 
 const CORS_HEADERS = {
   "access-control-allow-origin": "http://localhost:3000",
-  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "content-type",
+  "access-control-allow-methods": "GET, HEAD, POST, DELETE, OPTIONS",
+  "access-control-allow-headers": "content-type, range",
+  "access-control-expose-headers":
+    "Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges",
 };
 
-test.describe("AllArdn Studio E2E", () => {
-  test("loads cleanly with zero console errors, engine diagnostics (yt-dlp/gallery-dl/FFmpeg), and animated Menu overlay", async ({
+// Minimal valid 1x1 crimson PNG for deterministic image preview proxy mocking
+const TINY_PNG_BUFFER = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+
+test.describe("AllArdn Studio v3 E2E", () => {
+  test("loads Editorial Light default, switches to Obsidian Dark with persistence, shows engine diagnostics and Crimson Overlay Menu", async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -20,7 +28,19 @@ test.describe("AllArdn Studio E2E", () => {
 
     await page.goto("/", { waitUntil: "networkidle" });
 
-    await expect(page.getByText("AllArdn", { exact: true })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(page.getByText("AllArdn", { exact: true }).first()).toBeVisible();
+
+    // Switch theme via permanent Crimson Left Rail and verify localStorage persistence
+    await page.getByTestId("theme-toggle-desktop").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    // Switch back to Editorial Light
+    await page.getByTestId("theme-toggle-desktop").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
     // Verify Engine Status diagnostics popover shows all 3 binaries
     const statusButton = page.locator('header button[aria-haspopup="dialog"]').first();
@@ -34,17 +54,49 @@ test.describe("AllArdn Studio E2E", () => {
     await page.keyboard.press("Escape");
     await expect(diagDialog).toHaveCount(0);
 
-    // Verify Fullscreen Studio Overlay Menu open & Escape close
-    await page.getByRole("button", { name: "Menu" }).click();
+    // Verify Crimson Overlay Drawer Menu (5 stacked links)
+    await page.locator("header").getByRole("button", { name: "Menu" }).click();
     const navDialog = page.getByRole("dialog", { name: /Navigasi AllArdn Studio/i });
     await expect(navDialog).toBeVisible();
-    await expect(navDialog.getByRole("button", { name: /Capture Workspace/ })).toBeVisible();
-    await expect(navDialog.getByRole("button", { name: /Queue & Archive/ })).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: /Capture/ })).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: /Full Preview/ })).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: /Showcase/ })).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: /Queue & History/ })).toBeVisible();
+    await expect(navDialog.getByRole("button", { name: /Engines/ })).toBeVisible();
     await page.getByRole("button", { name: "Close" }).click();
     await expect(navDialog).toHaveCount(0);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
+  });
+
+  test("renders 5-platform Showcase Carousel and opens Full-Screen Showcase Video Player", async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+
+    await page.goto("/", { waitUntil: "networkidle" });
+
+    for (const platform of ["youtube", "tiktok", "instagram", "x", "facebook"]) {
+      await expect(page.getByTestId(`showcase-card-${platform}`)).toBeAttached();
+    }
+
+    // Test carousel scroll arrow
+    await page.getByTestId("showcase-next").click();
+
+    // Open showcase player via click (triggers Diagonal Vector Wipe -> Theater Modal)
+    await page.getByTestId("showcase-card-youtube").click();
+    const theaterModal = page.getByTestId("media-theater-modal");
+    await expect(theaterModal).toBeVisible({ timeout: 5000 });
+    await expect(theaterModal.locator("video")).toHaveAttribute("src", "/showcase/youtube.mp4");
+
+    await theaterModal.getByRole("button", { name: /Tutup/ }).click();
+    await expect(theaterModal).toHaveCount(0, { timeout: 5000 });
+
+    expect(consoleErrors).toEqual([]);
   });
 
   test("validates URLs live: rejects foreign domains and detects all 5 whitelisted platforms", async ({
@@ -76,7 +128,7 @@ test.describe("AllArdn Studio E2E", () => {
     await expect(urlInput).toHaveValue("");
   });
 
-  test("completes deterministic Inspect -> MP4 720p, MP3 192k, and Carousel Photo ZIP -> SSE -> Download -> Delete", async ({
+  test("completes deterministic Full Video Preview, Carousel Lightbox Zoom, and MP4/MP3/ZIP SSE download flow", async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -103,10 +155,40 @@ test.describe("AllArdn Studio E2E", () => {
         return;
       }
 
+      if (pathname.startsWith("/api/preview/stream/")) {
+        // Serve empty partial video metadata cleanly without error
+        await route.fulfill({
+          status: 206,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "video/mp4",
+            "content-range": "bytes 0-3/4",
+            "accept-ranges": "bytes",
+            "cross-origin-resource-policy": "cross-origin",
+          },
+          body: Buffer.from([0x00, 0x00, 0x00, 0x18]),
+        });
+        return;
+      }
+
+      if (pathname.startsWith("/api/preview/image/")) {
+        await route.fulfill({
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "image/png",
+            "cross-origin-resource-policy": "cross-origin",
+          },
+          body: TINY_PNG_BUFFER,
+        });
+        return;
+      }
+
       if (pathname === "/api/inspect" && method === "POST") {
         const body = req.postDataJSON() as { url: string };
         const isCarousel = body.url.includes("instagram.com/p/");
         if (isCarousel) {
+          const tok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
           await route.fulfill({
             status: 200,
             contentType: "application/json",
@@ -126,11 +208,22 @@ test.describe("AllArdn Studio E2E", () => {
                 { format: "photo_jpg", label: "JPG Universal", container: "img", qualityLabel: "JPG" },
                 { format: "photo_png", label: "PNG Lossless", container: "img", qualityLabel: "PNG" },
               ],
+              preview: {
+                token: tok,
+                kind: "images",
+                imageUrls: [
+                  `/api/preview/image/${tok}/0`,
+                  `/api/preview/image/${tok}/1`,
+                  `/api/preview/image/${tok}/2`,
+                  `/api/preview/image/${tok}/3`,
+                ],
+              },
             }),
           });
           return;
         }
 
+        const vidTok = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         await route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -158,6 +251,12 @@ test.describe("AllArdn Studio E2E", () => {
               { format: "photo_jpg", label: "JPG Universal", container: "img", qualityLabel: "JPG" },
               { format: "photo_png", label: "PNG Lossless", container: "img", qualityLabel: "PNG" },
             ],
+            preview: {
+              token: vidTok,
+              kind: "video",
+              videoStreamUrl: `/api/preview/stream/${vidTok}`,
+              canSeek: true,
+            },
           }),
         });
         return;
@@ -312,39 +411,68 @@ test.describe("AllArdn Studio E2E", () => {
 
     await page.goto("/", { waitUntil: "networkidle" });
 
-    // 1) Inspect YouTube Video -> MP4 720p & MP3 192k
+    // 1) Inspect YouTube Video -> Full inline <video> preview + Expand Theater -> MP4 720p & MP3 192k
     await page.locator("#allardn-url-input").fill("https://www.youtube.com/watch?v=e2eSample01");
     await page.getByRole("button", { name: "Periksa Media" }).click();
     await expect(page.getByText("AllArdn Deterministic E2E Sample")).toBeVisible();
-    await expect(page.getByText("00:00 / 05:25")).toBeVisible();
+    await expect(page.getByText(/00:00 \/ 05:25/)).toBeVisible();
+
+    const inlineVideo = page.getByTestId("inline-video-preview");
+    await expect(inlineVideo).toBeVisible();
+    await expect(inlineVideo).toHaveAttribute(
+      "src",
+      "http://localhost:4000/api/preview/stream/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    );
+
+    await page.getByTestId("expand-theater-btn").click();
+    const videoModal = page.getByTestId("media-theater-modal");
+    await expect(videoModal).toBeVisible({ timeout: 5000 });
+    await videoModal.getByRole("button", { name: /Tutup/ }).click();
+    await expect(videoModal).toHaveCount(0, { timeout: 5000 });
 
     await page.getByRole("radio", { name: /720p/ }).click();
     await page.getByRole("button", { name: /Mulai Unduh/ }).click();
     await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(1);
-    await expect(page.getByText("MP4 720p")).toBeVisible();
+    await expect(page.getByText("MP4 720p", { exact: true })).toBeVisible();
+
+    // Hover row in interactive table -> floating cursor thumbnail preview appears
+    await page.locator('[data-testid^="queue-row-"]').first().hover();
+    await expect(page.getByTestId("queue-hover-preview")).toBeVisible();
 
     await page.getByRole("tab", { name: "Audio (MP3)" }).click();
     await page.getByRole("radio", { name: /192 kbps/ }).click();
     await page.getByRole("button", { name: /Mulai Unduh/ }).click();
     await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(2);
-    await expect(page.getByText("MP3 192k")).toBeVisible();
+    await expect(page.getByText("MP3 192k", { exact: true })).toBeVisible();
 
-    // 2) Inspect Instagram Carousel -> Foto tab auto-selected, Video/Audio disabled, ZIP badge shown
+    // 2) Inspect Instagram Carousel -> Full Photo Lightbox with Slide Counter & Zoom 100% -> ZIP JPG
     await page.locator("#allardn-url-input").fill("https://www.instagram.com/p/carousel999/");
     await page.getByRole("button", { name: "Periksa Media" }).click();
     await expect(page.getByText("Studio Polaroid Carousel Set")).toBeVisible();
     await expect(page.getByText("CAROUSEL · 4 FOTO")).toBeVisible();
+    await expect(page.getByTestId("inline-photo-preview")).toBeVisible();
     await expect(page.getByRole("tab", { name: "Foto (IMG / ZIP)" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
     await expect(page.getByRole("tab", { name: "Video (MP4)" })).toBeDisabled();
-    await expect(page.getByText(/Otomatis dikemas \.ZIP/).first()).toBeVisible();
+
+    // Open Photo Lightbox, step to slide 02 / 04, toggle Zoom 100%, close
+    await page.getByTestId("open-lightbox-btn").click();
+    const lightbox = page.getByTestId("media-theater-modal");
+    await expect(lightbox).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId("lightbox-slide-counter")).toHaveText("01 / 04");
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("lightbox-slide-counter")).toHaveText("02 / 04");
+    await lightbox.getByRole("button", { name: "Zoom 100%" }).click();
+    await expect(lightbox.getByRole("button", { name: "Fit Layar" })).toBeVisible();
+    await lightbox.getByRole("button", { name: /Tutup/ }).click();
+    await expect(lightbox).toHaveCount(0, { timeout: 5000 });
 
     await page.getByRole("radio", { name: /JPG/ }).click();
     await page.getByRole("button", { name: /Mulai Unduh/ }).click();
     await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(3);
-    await expect(page.getByText("ZIP JPG")).toBeVisible();
+    await expect(page.getByText("ZIP JPG", { exact: true })).toBeVisible();
 
     // 3) Delete all 3 jobs and confirm clean empty state
     for (let remaining = 2; remaining >= 0; remaining -= 1) {

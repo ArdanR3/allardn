@@ -85,6 +85,8 @@ describe("galleryDlArgs & fallback detection", () => {
       thumbnail: "https://cdn.example.com/photo1.jpg",
       photoCount: 1,
       mediaKind: "photo",
+      imageUrls: ["https://cdn.example.com/photo1.jpg"],
+      httpHeaders: {},
     });
 
     const carouselDump = JSON.stringify([
@@ -99,6 +101,12 @@ describe("galleryDlArgs & fallback detection", () => {
       thumbnail: "https://cdn.example.com/slide1.jpg",
       photoCount: 3,
       mediaKind: "carousel",
+      imageUrls: [
+        "https://cdn.example.com/slide1.jpg",
+        "https://cdn.example.com/slide2.jpg",
+        "https://cdn.example.com/slide3.jpg",
+      ],
+      httpHeaders: {},
     });
   });
 });

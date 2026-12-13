@@ -23,44 +23,37 @@ import {
   inspectMedia,
 } from "@/lib/apiClient";
 import { formatClockTimecode, humanizeInspectError } from "@/lib/formatters";
+import type { ShowcaseAssetItem } from "@/lib/showcaseData";
+import { BroadcastLeftRail, type StudioTheme } from "./BroadcastLeftRail";
+import { BroadcastStatusBar } from "./BroadcastStatusBar";
+import {
+  DiagonalVectorWipe,
+  type DiagonalWipeState,
+} from "./DiagonalVectorWipe";
 import { EngineStatusPill } from "./EngineStatusPill";
-import { JobQueueList } from "./JobQueueList";
+import { JobQueueTable } from "./JobQueueTable";
 import { MediaPreviewCard } from "./MediaPreviewCard";
+import {
+  MediaTheaterModal,
+  type TheaterModalPayload,
+} from "./MediaTheaterModal";
+import { ShowcaseCarousel } from "./ShowcaseCarousel";
 import { StudioMenuOverlay } from "./StudioMenuOverlay";
 
-const PLATFORM_MATRIX = [
-  {
-    name: "YouTube",
-    domains: "youtube.com · youtu.be · music.youtube.com",
-    formats: "MP4 · MP3 · Cover HD",
-  },
-  {
-    name: "TikTok",
-    domains: "tiktok.com · vm.tiktok.com · vt.tiktok.com",
-    formats: "MP4 · MP3 · Photo / ZIP",
-  },
-  {
-    name: "Instagram",
-    domains: "instagram.com (Reels, Post, Carousel)",
-    formats: "MP4 · MP3 · IMG / ZIP",
-  },
-  {
-    name: "X / Twitter",
-    domains: "x.com · twitter.com · mobile.twitter.com",
-    formats: "MP4 · MP3 · IMG / ZIP",
-  },
-  {
-    name: "Facebook",
-    domains: "facebook.com · fb.watch · m.facebook.com",
-    formats: "MP4 · MP3 · IMG / ZIP",
-  },
-] as const;
+const WIPE_ACCENTS: DiagonalWipeState["accent"][] = ["crimson", "cyan", "amber"];
 
 export function AllArdnStudio() {
+  const [theme, setTheme] = useState<StudioTheme>("light");
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeSection, setActiveSection] = useState("capture");
   const [timecode, setTimecode] = useState("TC --:--:--");
   const [apiBaseDisplay, setApiBaseDisplay] = useState("http://localhost:4000");
+
+  const [wipe, setWipe] = useState<DiagonalWipeState | null>(null);
+  const wipeCounterRef = useRef(0);
+  const pendingMidpointActionRef = useRef<(() => void) | null>(null);
+
+  const [theaterPayload, setTheaterPayload] = useState<TheaterModalPayload | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
@@ -87,13 +80,59 @@ export function AllArdnStudio() {
   const inputRef = useRef<HTMLInputElement>(null);
   const eventSourcesRef = useRef<Map<string, EventSource>>(new Map());
 
-  // Live broadcast clock & resolved client API endpoint hydrated cleanly on client (no SSR mismatch)
+  // Sync hydrated theme, live clock, and resolved client API endpoint safely after mount
   useEffect(() => {
+    const domTheme = document.documentElement.dataset.theme;
+    setTheme(domTheme === "dark" ? "dark" : "light");
     setApiBaseDisplay(getApiBaseUrl());
+
     const updateClock = () => setTimecode(formatClockTimecode(new Date()));
     updateClock();
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next: StudioTheme = theme === "dark" ? "light" : "dark";
+    const root = document.documentElement;
+    // Suppress color transitions during theme swap so the UI switches crisply without smearing
+    root.classList.add("theme-switching");
+    root.dataset.theme = next;
+    try {
+      localStorage.setItem("allardn-theme", next);
+    } catch {
+      // Ignore storage restrictions
+    }
+    setTheme(next);
+    void root.offsetHeight;
+    requestAnimationFrame(() => {
+      root.classList.remove("theme-switching");
+    });
+  }, [theme]);
+
+  const triggerDiagonalWipe = useCallback(
+    (label: string, onMidpointAction: () => void) => {
+      wipeCounterRef.current += 1;
+      const accent = WIPE_ACCENTS[wipeCounterRef.current % WIPE_ACCENTS.length]!;
+      pendingMidpointActionRef.current = onMidpointAction;
+      setWipe({
+        active: true,
+        label,
+        accent,
+        id: wipeCounterRef.current,
+      });
+    },
+    []
+  );
+
+  const handleWipeMidpoint = useCallback(() => {
+    const action = pendingMidpointActionRef.current;
+    pendingMidpointActionRef.current = null;
+    action?.();
+  }, []);
+
+  const handleWipeComplete = useCallback(() => {
+    setWipe(null);
   }, []);
 
   const liveValidation = useMemo(() => {
@@ -214,11 +253,58 @@ export function AllArdnStudio() {
     };
   }, []);
 
-  const handleNavigate = (sectionId: string) => {
-    setActiveSection(sectionId);
-    const el = document.getElementById(sectionId);
-    el?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
+  const handleNavigate = useCallback(
+    (sectionId: string, wipeLabel: string) => {
+      setActiveSection(sectionId);
+      triggerDiagonalWipe(wipeLabel, () => {
+        const target =
+          document.getElementById(sectionId) ??
+          document.getElementById("capture");
+        target?.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "start" });
+      });
+    },
+    [triggerDiagonalWipe]
+  );
+
+  const handleOpenTheater = useCallback(
+    (payload: TheaterModalPayload) => {
+      triggerDiagonalWipe(payload.mode === "video" ? "THEATER PLAYER" : "LIGHTBOX ZOOM", () => {
+        setTheaterPayload(payload);
+      });
+    },
+    [triggerDiagonalWipe]
+  );
+
+  const handleCloseTheater = useCallback(() => {
+    triggerDiagonalWipe("STUDIO DECK", () => {
+      setTheaterPayload(null);
+    });
+  }, [triggerDiagonalWipe]);
+
+  const handleOpenShowcaseAsset = useCallback(
+    (item: ShowcaseAssetItem) => {
+      if (item.kind === "video") {
+        handleOpenTheater({
+          mode: "video",
+          title: item.title,
+          subtitle: `${item.badge} · ${item.subtitle}`,
+          badge: item.badge,
+          videoSrc: item.src,
+          poster: item.poster,
+        });
+      } else {
+        handleOpenTheater({
+          mode: "lightbox",
+          title: item.title,
+          subtitle: `${item.badge} · ${item.subtitle}`,
+          badge: item.badge,
+          images: [item.poster],
+          initialIndex: 0,
+        });
+      }
+    },
+    [handleOpenTheater]
+  );
 
   const handlePaste = async () => {
     setPasteNotice(null);
@@ -267,6 +353,7 @@ export function AllArdnStudio() {
     try {
       const metadata = await inspectMedia(validated.normalizedUrl);
       setInspectResult(metadata);
+      setActiveSection("full-preview");
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : "Gagal memeriksa media.";
       setInspectError(humanizeInspectError(rawMsg));
@@ -335,76 +422,32 @@ export function AllArdnStudio() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="relative flex min-h-screen bg-[var(--bg-void)] text-[var(--ink-primary)]">
-        {/* Single Deliberate Crimson Studio Atmosphere Wash (top-right focal lighting) */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-x-0 top-0 h-[420px] bg-[radial-gradient(ellipse_55%_70%_at_86%_0%,rgba(208,9,52,0.22),transparent_70%)]"
+      <div className="relative flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row">
+        {/* Permanent Crimson Left Broadcast Rail (Desktop) + Compact Bar (Mobile) */}
+        <BroadcastLeftRail
+          timecode={timecode}
+          theme={theme}
+          menuOpen={menuOpen}
+          onToggleTheme={handleToggleTheme}
+          onToggleMenu={() => setMenuOpen((prev) => !prev)}
+          onJumpTop={() => {
+            setActiveSection("capture");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
         />
 
-        {/* Desktop Left Persistent Vertical Studio Rail (dropped on mobile) */}
-        <aside
-          aria-hidden="true"
-          className="sticky top-0 hidden h-screen w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-void)]/90 py-5 lg:flex"
-        >
-          <span className="font-mono-tech writing-vertical-rl rotate-180 rounded border border-[var(--border-strong)] px-1 py-2 text-[10px] tracking-widest text-[var(--ink-secondary)]">
-            {timecode}
-          </span>
-          <span className="h-16 w-[2px] bg-[var(--accent-crimson)]" />
-          <span className="font-mono-tech writing-vertical-rl rotate-180 rounded-full border border-[var(--border-hairline)] px-1 py-2.5 text-[10px] tracking-widest text-[var(--ink-muted)]">
-            ALLARDN · 02
-          </span>
-        </aside>
-
-        {/* Main Studio Column */}
+        {/* Main Editorial Studio Column */}
         <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-          {/* Top Broadcast Chrome (sticky on desktop; static on small mobile so tall 2-row chrome never eats viewport) */}
-          <header className="relative z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-void)]/95 backdrop-blur-sm sm:sticky sm:top-0">
-            <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          {/* Desktop Top Editorial Header Bar */}
+          <header className="relative z-20 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 backdrop-blur-sm lg:sticky lg:top-0">
+            <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-8 lg:px-10">
               <div className="flex items-center gap-3">
-                <svg
-                  width="32"
-                  height="32"
-                  viewBox="0 0 32 32"
-                  fill="none"
-                  aria-hidden="true"
-                  className="shrink-0"
-                >
-                  <rect width="32" height="32" rx="8" fill="#121015" />
-                  <rect
-                    x="0.75"
-                    y="0.75"
-                    width="30.5"
-                    height="30.5"
-                    rx="7.25"
-                    stroke="#D00934"
-                    strokeWidth="1.5"
-                  />
-                  <circle cx="11.5" cy="15.5" r="3.75" stroke="#FFFFFF" strokeWidth="1.6" />
-                  <circle cx="20.5" cy="15.5" r="3.75" stroke="#FFFFFF" strokeWidth="1.6" />
-                  <circle cx="11.5" cy="15.5" r="1.3" fill="#D00934" />
-                  <circle cx="20.5" cy="15.5" r="1.3" fill="#D00934" />
-                  <path
-                    d="M9 22.5H23"
-                    stroke="#FFFFFF"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-
-                <div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-display text-lg font-bold leading-none text-white">
-                      AllArdn
-                    </span>
-                    <span
-                      aria-label="Live studio timecode"
-                      className="font-mono-tech rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
-                    >
-                      {timecode}
-                    </span>
-                  </div>
-                </div>
+                <span className="font-display text-xl font-bold tracking-[-0.04em] text-[var(--ink-heading)]">
+                  AllArdn
+                </span>
+                <span className="hidden bg-[var(--accent-blush-bg)] px-2.5 py-0.5 font-mono-tech text-[10.5px] font-semibold uppercase tracking-[0.16em] text-[var(--accent-blush-ink)] sm:inline-block">
+                  BROADCAST ARCHIVER · V3
+                </span>
               </div>
 
               <div className="flex items-center gap-2.5">
@@ -415,17 +458,17 @@ export function AllArdnStudio() {
                   onRefresh={() => void loadHealth()}
                 />
 
-                {/* High-Contrast Sweet Justice-inspired Capsule Menu Button */}
+                {/* Signature Floating Capsule Menu Trigger (Desktop) */}
                 <button
                   type="button"
                   aria-expanded={menuOpen}
                   aria-haspopup="dialog"
                   onClick={() => setMenuOpen(true)}
-                  className="inline-flex min-h-[38px] items-center gap-2 rounded-full bg-white py-1 pl-1.5 pr-4 text-xs font-bold tracking-wide text-[var(--ink-dark)] transition-transform hover:bg-[#f2edf0] active:scale-[0.96]"
+                  className="hidden min-h-[42px] items-center gap-2.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-1 pl-1.5 pr-4 text-xs font-bold tracking-wide text-[var(--ink-primary)] shadow-sm transition-transform hover:border-[var(--accent-crimson)] active:scale-[0.96] lg:inline-flex"
                 >
                   <span
                     aria-hidden="true"
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-crimson)] text-white"
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-crimson-rail)] text-white"
                   >
                     <svg width="12" height="10" viewBox="0 0 12 10" fill="none">
                       <path
@@ -442,41 +485,28 @@ export function AllArdnStudio() {
             </div>
           </header>
 
-          {/* Studio Workspace */}
-          <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-7 px-4 py-8 sm:px-6 sm:py-10">
-            {/* Hero Statement + Above-the-Fold Capture Deck */}
+          {/* Editorial Main Content */}
+          <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 py-8 sm:px-8 sm:py-12 lg:px-10">
+            {/* 1. HERO + SMART URL CAPTURE CONSOLE */}
             <section id="capture" aria-label="Capture Workspace" className="scroll-mt-24">
-              <div className="max-w-3xl">
-                <h1 className="font-display text-[36px] font-bold leading-[1.02] tracking-[-0.04em] text-white sm:text-6xl sm:leading-[0.96]">
+              <div className="max-w-4xl">
+                <span className="inline-block bg-[var(--accent-blush-bg)] px-2.5 py-1 font-mono-tech text-[10px] font-semibold uppercase tracking-[0.11em] text-[var(--accent-blush-ink)] sm:px-3 sm:text-[11px] sm:tracking-[0.16em]">
+                  Self-Hosted · 5 Platforms · Full Preview
+                </span>
+                <h1 className="font-display mt-4 text-[40px] font-bold leading-[0.95] tracking-[-0.045em] text-[var(--ink-heading)] sm:text-[68px] lg:text-[84px]">
                   Arsip media lokal,
                   <br />
-                  <span className="relative inline-block">
-                    tanpa kompromi.
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 280 12"
-                      fill="none"
-                      preserveAspectRatio="none"
-                      className="mt-1 block h-2.5 w-full"
-                    >
-                      <path
-                        d="M2 8.5C72 3 195 2.5 278 7"
-                        stroke="#D00934"
-                        strokeWidth="4.5"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </span>
+                  <span className="text-[var(--accent-crimson)]">tanpa kompromi.</span>
                 </h1>
-                <p className="mt-3 max-w-xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
-                  Unduh video MP4, audio MP3, serta foto &amp; carousel IMG/ZIP langsung di
-                  perangkat Anda dari 5 platform resmi.
+                <p className="mt-4 max-w-2xl text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-base">
+                  Pratinjau penuh video dengan seeking maupun galeri carousel sebelum mengunduh MP4,
+                  MP3, atau paket foto ZIP secara privat langsung di server Anda.
                 </p>
               </div>
 
               {/* Smart URL Capture Console */}
-              <div className="mt-6 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 sm:p-5">
-                {/* 5 Supported Platform Indicators */}
+              <div className="mt-7 border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] sm:p-6">
+                {/* 5 Supported Platform Pills */}
                 <div
                   aria-label="Platform yang didukung"
                   className="flex flex-wrap items-center gap-1.5"
@@ -486,10 +516,10 @@ export function AllArdnStudio() {
                     return (
                       <span
                         key={platform}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        className={`inline-flex items-center gap-1.5 border px-2.5 py-1 font-mono-tech text-[11px] font-semibold transition-colors ${
                           isMatched
                             ? "border-[var(--accent-crimson)] bg-[var(--accent-crimson)] text-white"
-                            : "border-[var(--border-hairline)] bg-[var(--bg-well)] text-[var(--ink-secondary)]"
+                            : "border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]"
                         }`}
                       >
                         {isMatched && (
@@ -505,14 +535,14 @@ export function AllArdnStudio() {
                 <form onSubmit={handleInspectSubmit} noValidate className="mt-4">
                   <label
                     htmlFor="allardn-url-input"
-                    className="font-mono-tech block text-[11px] font-medium uppercase tracking-wider text-[var(--ink-secondary)]"
+                    className="font-mono-tech block text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]"
                   >
                     Tautan Video, Audio, atau Foto / Carousel
                   </label>
 
                   <div className="mt-2 flex flex-col gap-2.5 sm:flex-row">
                     <div
-                      className={`flex min-h-[48px] flex-1 items-center gap-1.5 rounded-lg border bg-[var(--bg-void)] px-2.5 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--accent-rose)] ${
+                      className={`flex min-h-[50px] flex-1 items-center gap-1.5 border bg-[var(--bg-elevated)] px-3 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--accent-crimson)] ${
                         inlineError
                           ? "border-[var(--status-err-fg)]"
                           : detectedPlatform
@@ -523,7 +553,6 @@ export function AllArdnStudio() {
                       <input
                         ref={inputRef}
                         id="allardn-url-input"
-                        name="mediaUrl"
                         type="url"
                         inputMode="url"
                         autoComplete="off"
@@ -534,18 +563,18 @@ export function AllArdnStudio() {
                           setSubmitValidationError(null);
                           setPasteNotice(null);
                         }}
+                        placeholder="Tempel tautan YouTube, TikTok, IG, X, atau FB..."
                         aria-invalid={Boolean(inlineError)}
                         aria-describedby={inlineError ? "url-validation-error" : "url-helper-status"}
-                        placeholder="https://www.instagram.com/p/... atau YouTube / TikTok / X / FB"
-                        className="font-mono-tech min-w-0 flex-1 bg-transparent py-2.5 pl-1 pr-1 text-base text-white placeholder:text-[var(--ink-muted)] focus-visible:outline-none sm:text-sm"
+                        className="min-w-0 flex-1 truncate bg-transparent py-2.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                       />
 
-                      <div className="flex shrink-0 items-center gap-1">
-                        {rawUrl.length > 0 && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {rawUrl && (
                           <button
                             type="button"
                             onClick={handleClear}
-                            className="min-h-[34px] rounded px-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-well)] hover:text-white"
+                            className="border border-[var(--border-hairline)] bg-[var(--bg-well)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                           >
                             Bersihkan
                           </button>
@@ -553,7 +582,7 @@ export function AllArdnStudio() {
                         <button
                           type="button"
                           onClick={() => void handlePaste()}
-                          className="min-h-[34px] rounded border border-[var(--border-strong)] bg-[var(--bg-well)] px-2.5 text-xs font-semibold text-white transition-colors hover:border-white/40"
+                          className="border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-crimson)] hover:text-[var(--accent-crimson)]"
                         >
                           Tempel
                         </button>
@@ -563,36 +592,46 @@ export function AllArdnStudio() {
                     <button
                       type="submit"
                       disabled={inspecting}
-                      className="inline-flex min-h-[48px] shrink-0 items-center justify-center rounded-lg bg-[var(--accent-crimson)] px-6 py-2.5 text-sm font-bold text-white transition-all hover:bg-[var(--accent-crimson-hover)] active:scale-[0.97] disabled:cursor-wait disabled:opacity-75"
+                      className="inline-flex min-h-[50px] shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--accent-crimson)] px-7 py-2.5 text-sm font-bold text-white transition-transform hover:bg-[var(--accent-crimson-hover)] active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      {inspecting ? "Memeriksa..." : "Periksa Media"}
+                      <span>{inspecting ? "Memeriksa..." : "Periksa Media"}</span>
+                      <span aria-hidden="true">→</span>
                     </button>
                   </div>
 
-                  {/* Inline Validation & Status Region */}
-                  <div className="mt-2 min-h-[20px]" aria-live="polite">
+                  {/* Live Validation / Platform Feedback Row */}
+                  <div className="mt-2.5 min-h-[20px] text-xs">
                     {inlineError ? (
                       <p
                         id="url-validation-error"
                         role="alert"
-                        className="text-xs font-medium text-[var(--status-err-fg)]"
+                        className="font-semibold text-[var(--status-err-fg)]"
                       >
                         {inlineError}
                       </p>
+                    ) : pasteNotice ? (
+                      <p className="text-[var(--status-warn-fg)]">{pasteNotice}</p>
                     ) : detectedPlatform ? (
                       <p
                         id="url-helper-status"
-                        className="font-mono-tech text-xs text-[var(--status-ok-fg)]"
+                        className="flex items-center gap-2 font-medium text-[var(--status-ok-fg)]"
                       >
-                        Platform terdeteksi: {PLATFORM_LABELS[detectedPlatform]} · Siap diperiksa
-                      </p>
-                    ) : pasteNotice ? (
-                      <p id="url-helper-status" className="text-xs text-[var(--ink-secondary)]">
-                        {pasteNotice}
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok-fg)]"
+                        />
+                        <span>
+                          Platform terdeteksi:{" "}
+                          <strong className="text-[var(--ink-primary)]">
+                            {PLATFORM_LABELS[detectedPlatform]}
+                          </strong>{" "}
+                          — siap diperiksa &amp; pratinjau penuh
+                        </span>
                       </p>
                     ) : (
-                      <p id="url-helper-status" className="text-xs text-[var(--ink-muted)]">
-                        Hanya menerima URL publik https/http dari 5 domain whitelist resmi.
+                      <p id="url-helper-status" className="text-[var(--ink-muted)]">
+                        Mendukung streaming preview video (Range 206) serta galeri foto &amp;
+                        carousel sebelum unduh.
                       </p>
                     )}
                   </div>
@@ -600,161 +639,115 @@ export function AllArdnStudio() {
               </div>
             </section>
 
-            {/* Inspect Skeleton */}
+            {/* 2. FULL PREVIEW MEDIA DECK (appears upon inspect) */}
             {inspecting && (
               <section
-                aria-label="Memuat metadata media"
-                className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]"
+                id="full-preview"
+                aria-busy="true"
+                aria-label="Memuat metadata dan pratinjau media"
+                className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6"
               >
-                <div className="grid grid-cols-1 md:grid-cols-12">
-                  <div className="aspect-video animate-pulse bg-[var(--bg-well)] md:col-span-5 md:h-full md:min-h-[220px]" />
-                  <div className="space-y-4 p-6 md:col-span-7">
-                    <div className="h-3.5 w-36 animate-pulse rounded bg-[var(--bg-well)]" />
-                    <div className="h-6 w-4/5 animate-pulse rounded bg-[var(--bg-well)]" />
-                    <div className="grid grid-cols-3 gap-2 pt-2">
-                      <div className="h-14 animate-pulse rounded bg-[var(--bg-well)]" />
-                      <div className="h-14 animate-pulse rounded bg-[var(--bg-well)]" />
-                      <div className="h-14 animate-pulse rounded bg-[var(--bg-well)]" />
+                <div className="grid animate-pulse grid-cols-1 gap-5 lg:grid-cols-12">
+                  <div className="aspect-video bg-[var(--bg-well)] lg:col-span-6" />
+                  <div className="space-y-3 lg:col-span-6">
+                    <div className="h-4 w-32 bg-[var(--bg-well)]" />
+                    <div className="h-7 w-4/5 bg-[var(--bg-well)]" />
+                    <div className="h-10 w-full bg-[var(--bg-well)]" />
+                    <div className="grid grid-cols-4 gap-2">
+                      <div className="h-14 bg-[var(--bg-well)]" />
+                      <div className="h-14 bg-[var(--bg-well)]" />
+                      <div className="h-14 bg-[var(--bg-well)]" />
+                      <div className="h-14 bg-[var(--bg-well)]" />
                     </div>
                   </div>
                 </div>
               </section>
             )}
 
-            {/* Inspect Error Callout */}
             {inspectError && !inspecting && (
               <section
+                id="full-preview"
                 role="alert"
-                className="rounded-lg border border-[var(--status-err-border)] bg-[var(--status-err-bg)] p-4 sm:p-5"
+                className="border border-[var(--status-err-border)] bg-[var(--status-err-bg)] p-5"
               >
-                <h2 className="font-display text-sm font-bold text-[var(--status-err-fg)]">
+                <h2 className="font-display text-base font-bold text-[var(--status-err-fg)]">
                   {inspectError.title}
                 </h2>
-                <p className="font-mono-tech mt-1 text-xs text-white">{inspectError.detail}</p>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--ink-primary)]">
+                  {inspectError.detail}
+                </p>
                 {inspectError.hint && (
-                  <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    {inspectError.hint}
+                  <p className="mt-2 font-mono-tech text-[11px] text-[var(--ink-secondary)]">
+                    Saran: {inspectError.hint}
                   </p>
                 )}
               </section>
             )}
 
-            {/* Broadcast Media Preview & 3-Tab Format Console */}
             {inspectResult && !inspecting && (
               <MediaPreviewCard
                 media={inspectResult}
                 submitting={submittingJob}
-                onStartDownload={(fmt) => void handleStartDownload(fmt)}
+                onStartDownload={(format) => void handleStartDownload(format)}
+                onOpenTheater={handleOpenTheater}
               />
             )}
 
             {queueError && (
               <div
                 role="alert"
-                className="rounded-lg border border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-4 py-3 text-xs font-medium text-[var(--status-err-fg)]"
+                className="border border-[var(--status-err-border)] bg-[var(--status-err-bg)] px-4 py-3 text-xs font-medium text-[var(--status-err-fg)]"
               >
                 {queueError}
               </div>
             )}
 
-            {/* Live SSE Queue & Archive Tracklist */}
-            <JobQueueList
+            {/* 3. INTERACTIVE HOVER-PREVIEW QUEUE & HISTORY TABLE */}
+            <JobQueueTable
               jobs={jobs}
               stats={stats}
               busyIds={busyIds}
               onCancelOrDelete={(id) => void handleCancelOrDelete(id)}
               onRetry={(job) => void handleRetry(job)}
-              onRefresh={() => {
-                void loadJobs();
-                void loadHealth();
-              }}
+              onRefresh={() => void loadJobs()}
             />
 
-            {/* Studio Reference Strip (Targets for Overlay Menu Anchors) */}
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              <section
-                id="platforms"
-                aria-label="Supported Platforms"
-                className="scroll-mt-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5"
-              >
-                <h2 className="font-display text-base font-bold text-white">
-                  Supported Platforms
-                </h2>
-                <ul className="mt-3 divide-y divide-dotted divide-[var(--border-hairline)] text-xs">
-                  {PLATFORM_MATRIX.map((row) => (
-                    <li
-                      key={row.name}
-                      className="flex items-start justify-between gap-3 py-2.5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="font-semibold text-white">{row.name}</span>
-                        <p className="font-mono-tech text-[11px] text-[var(--ink-muted)]">
-                          {row.domains}
-                        </p>
-                      </div>
-                      <span className="font-mono-tech shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--bg-well)] px-2 py-0.5 text-[10.5px] text-[var(--ink-secondary)]">
-                        {row.formats}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+            {/* 4. TILTED COLLAGE & HORIZONTAL SHOWCASE CAROUSEL (5 LOCAL ASSETS) */}
+            <ShowcaseCarousel onOpenAsset={handleOpenShowcaseAsset} />
 
-              <section
-                id="setup-guide"
-                aria-label="Setup dan Cookies Guide"
-                className="scroll-mt-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5"
-              >
-                <h2 className="font-display text-base font-bold text-white">
-                  Setup &amp; Cookies Guide
-                </h2>
-                <div className="mt-3 space-y-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                  <div>
-                    <p className="font-semibold text-white">1. Jalankan penuh lewat Docker</p>
-                    <pre className="font-mono-tech mt-1.5 overflow-x-auto rounded border border-[var(--border-hairline)] bg-[var(--bg-void)] px-3 py-2 text-[11.5px] text-white">
-                      docker compose up --build
-                    </pre>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-white">
-                      2. Konten privat / Reels / batas usia (opsional)
-                    </p>
-                    <p className="mt-1">
-                      Simpan cookie format Netscape sebagai{" "}
-                      <code className="font-mono-tech text-white">cookies.txt</code> lalu pasang via{" "}
-                      <code className="font-mono-tech text-white">docker-compose.override.yml</code>{" "}
-                      dengan <code className="font-mono-tech text-white">COOKIES_FILE_PATH</code>.
-                    </p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-white">3. Perbarui yt-dlp &amp; gallery-dl</p>
-                    <pre className="font-mono-tech mt-1.5 overflow-x-auto rounded border border-[var(--border-hairline)] bg-[var(--bg-void)] px-3 py-2 text-[11.5px] text-white">
-                      docker compose build --no-cache api
-                    </pre>
-                  </div>
-                </div>
-              </section>
-            </div>
+            {/* 5. INTERACTIVE BOTTOM DAW BROADCAST STATUS BAR */}
+            <BroadcastStatusBar
+              health={health}
+              stats={stats}
+              apiBaseDisplay={apiBaseDisplay}
+              loading={healthLoading}
+              onRefresh={() => void loadHealth()}
+            />
           </main>
-
-          {/* Studio Footer */}
-          <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-            <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--ink-secondary)] sm:px-6">
-              <p>File sementara otomatis dibersihkan setiap 60 menit · 100% lokal di perangkat Anda</p>
-              <p className="font-mono-tech text-[11px] text-[var(--ink-muted)]">
-                API: {apiBaseDisplay}
-              </p>
-            </div>
-          </footer>
         </div>
 
-        {/* Animated Fullscreen / Inset Studio Overlay Menu */}
+        {/* Crimson Overlay Drawer Menu */}
         <StudioMenuOverlay
           open={menuOpen}
           activeSection={activeSection}
+          theme={theme}
           health={health}
           onClose={() => setMenuOpen(false)}
           onNavigate={handleNavigate}
+          onToggleTheme={handleToggleTheme}
+        />
+
+        {/* Full-Screen Video Theater & Photo/Carousel Lightbox Modal */}
+        <MediaTheaterModal
+          payload={theaterPayload}
+          onClose={handleCloseTheater}
+        />
+
+        {/* Diagonal Vector Broadcast Wipe Overlay */}
+        <DiagonalVectorWipe
+          wipe={wipe}
+          onMidpoint={handleWipeMidpoint}
+          onComplete={handleWipeComplete}
         />
       </div>
     </MotionConfig>

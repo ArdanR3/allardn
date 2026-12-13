@@ -12,7 +12,7 @@ const spaceGrotesk = Space_Grotesk({
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  weight: ["400", "500", "600", "700", "800"],
   variable: "--font-sans",
   display: "swap",
 });
@@ -25,18 +25,25 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AllArdn — Self-Hosted Media Archiver",
+  title: "AllArdn — Broadcast Editorial Media Archiver",
   description:
-    "Self-hosted MP4, MP3, and Photo/Carousel (IMG/ZIP) archiver for YouTube, TikTok, Instagram, X/Twitter, and Facebook.",
+    "Self-hosted MP4, MP3, and Photo/Carousel (IMG/ZIP) archiver with full streaming preview for YouTube, TikTok, Instagram, X/Twitter, and Facebook.",
 };
+
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('allardn-theme');document.documentElement.dataset.theme=(t==='dark')?'dark':'light';}catch(e){document.documentElement.dataset.theme='light';}})();`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="id"
+      data-theme="light"
+      suppressHydrationWarning
       className={`${spaceGrotesk.variable} ${plusJakarta.variable} ${ibmPlexMono.variable}`}
     >
-      <body className="min-h-screen bg-[var(--bg-void)] text-[var(--ink-primary)] antialiased">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] antialiased">
         {children}
       </body>
     </html>

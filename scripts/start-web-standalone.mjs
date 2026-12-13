@@ -4,8 +4,10 @@ import { spawn } from "node:child_process";
 
 const webDir = path.resolve("apps/web");
 const staticSrc = path.join(webDir, ".next", "static");
+const publicSrc = path.join(webDir, "public");
 const standaloneWebDir = path.join(webDir, ".next", "standalone", "apps", "web");
 const staticDest = path.join(standaloneWebDir, ".next", "static");
+const publicDest = path.join(standaloneWebDir, "public");
 const serverEntry = path.join(standaloneWebDir, "server.js");
 
 if (!fs.existsSync(serverEntry)) {
@@ -16,6 +18,11 @@ if (!fs.existsSync(serverEntry)) {
 if (fs.existsSync(staticSrc)) {
   fs.mkdirSync(path.dirname(staticDest), { recursive: true });
   fs.cpSync(staticSrc, staticDest, { recursive: true, force: true });
+}
+
+if (fs.existsSync(publicSrc)) {
+  fs.mkdirSync(path.dirname(publicDest), { recursive: true });
+  fs.cpSync(publicSrc, publicDest, { recursive: true, force: true });
 }
 
 const child = spawn(process.execPath, [serverEntry], {

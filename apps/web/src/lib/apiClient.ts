@@ -49,6 +49,16 @@ export function getJobFileUrl(jobId: string): string {
   return `${getApiBaseUrl()}/api/jobs/${encodeURIComponent(jobId)}/file`;
 }
 
+export function resolvePreviewAssetUrl(relativeOrAbsolutePath: string): string {
+  if (/^https?:\/\//i.test(relativeOrAbsolutePath) || relativeOrAbsolutePath.startsWith("data:")) {
+    return relativeOrAbsolutePath;
+  }
+  const normalized = relativeOrAbsolutePath.startsWith("/")
+    ? relativeOrAbsolutePath
+    : `/${relativeOrAbsolutePath}`;
+  return `${getApiBaseUrl()}${normalized}`;
+}
+
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
   const data = (await response.json().catch(() => null)) as
     | (T & { error?: string })
