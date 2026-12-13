@@ -236,7 +236,7 @@ test.describe("AllArdn Studio v3 E2E", () => {
             title: "AllArdn Deterministic E2E Sample",
             uploader: "AllArdn QA",
             durationSeconds: 325,
-            thumbnail: null,
+            thumbnail: `/api/preview/image/${vidTok}/thumb?platform=youtube`,
             availableFormats: [
               { format: "mp4_best", label: "MP4 Best", container: "mp4", qualityLabel: "Best" },
               { format: "mp4_1080", label: "MP4 1080p", container: "mp4", qualityLabel: "1080p" },
@@ -255,6 +255,7 @@ test.describe("AllArdn Studio v3 E2E", () => {
               token: vidTok,
               kind: "video",
               videoStreamUrl: `/api/preview/stream/${vidTok}`,
+              thumbnailUrl: `/api/preview/image/${vidTok}/thumb?platform=youtube`,
               canSeek: true,
             },
           }),
@@ -282,7 +283,9 @@ test.describe("AllArdn Studio v3 E2E", () => {
           title: isCarousel ? "Studio Polaroid Carousel Set" : "AllArdn Deterministic E2E Sample",
           uploader: isCarousel ? "ardan_visuals" : "AllArdn QA",
           durationSeconds: isCarousel ? null : 325,
-          thumbnail: null,
+          thumbnail: isCarousel
+            ? "/api/preview/image/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/thumb?platform=instagram"
+            : "/api/preview/image/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/thumb?platform=youtube",
           fileName: null,
           fileSizeBytes: null,
           errorMessage: null,
@@ -435,9 +438,14 @@ test.describe("AllArdn Studio v3 E2E", () => {
     await expect(page.getByRole("link", { name: /Simpan ke Perangkat/ })).toHaveCount(1);
     await expect(page.getByText("MP4 720p", { exact: true })).toBeVisible();
 
-    // Hover row in interactive table -> floating cursor thumbnail preview appears
+    // Hover row in interactive table -> floating cursor thumbnail preview renders proxied /thumb image (not black box)
     await page.locator('[data-testid^="queue-row-"]').first().hover();
-    await expect(page.getByTestId("queue-hover-preview")).toBeVisible();
+    const hoverCard = page.getByTestId("queue-hover-preview");
+    await expect(hoverCard).toBeVisible();
+    await expect(hoverCard.locator("img")).toHaveAttribute(
+      "src",
+      /\/api\/preview\/image\/.*\/thumb/
+    );
 
     await page.getByRole("tab", { name: "Audio (MP3)" }).click();
     await page.getByRole("radio", { name: /192 kbps/ }).click();

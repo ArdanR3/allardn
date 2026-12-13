@@ -11,6 +11,7 @@ import {
   type JobProgressEvent,
   type MediaFormat,
 } from "@allardn/shared";
+import type { PreviewTokenStore } from "../media/previewStore.js";
 import type { DownloadExecutionHandle, MediaEngine } from "../media/ytDlpRunner.js";
 import { HistoryStore } from "./historyStore.js";
 import { resolveSafeDownloadPath, sanitizeDownloadFilename } from "./pathSafety.js";
@@ -23,6 +24,7 @@ export interface JobQueueOptions {
   maxDurationSeconds: number;
   fileTtlMinutes: number;
   jobTimeoutSeconds: number;
+  previewStore?: PreviewTokenStore;
   now?: () => Date;
 }
 
@@ -41,6 +43,7 @@ export class JobQueueManager {
   private readonly maxDurationSeconds: number;
   private readonly fileTtlMinutes: number;
   private readonly jobTimeoutMs: number;
+  private readonly previewStore?: PreviewTokenStore;
   private readonly nowFn: () => Date;
 
   private readonly jobs = new Map<string, DownloadJob>();
@@ -58,6 +61,7 @@ export class JobQueueManager {
     this.maxDurationSeconds = Math.max(1, options.maxDurationSeconds);
     this.fileTtlMinutes = Math.max(1, options.fileTtlMinutes);
     this.jobTimeoutMs = Math.max(1000, options.jobTimeoutSeconds * 1000);
+    this.previewStore = options.previewStore;
     this.nowFn = options.now ?? (() => new Date());
     this.emitter.setMaxListeners(100);
   }
@@ -139,6 +143,8 @@ export class JobQueueManager {
       mediaKind: job.mediaKind,
       photoCount: job.photoCount,
       title: job.title,
+      thumbnail: job.thumbnail,
+      durationSeconds: job.durationSeconds,
       fileName: job.fileName,
       fileSizeBytes: job.fileSizeBytes,
       errorMessage: job.errorMessage,
@@ -151,6 +157,13 @@ export class JobQueueManager {
     if (!validated.valid) {
       throw new Error(validated.error);
     }
+
+    const initialThumb = this.previewStore
+      ? this.previewStore.register({
+          platform: validated.platform,
+          kind: "none",
+        }).thumbnailUrl ?? null
+      : null;
 
     const nowIso = this.nowFn().toISOString();
     const job: DownloadJob = {
@@ -166,7 +179,7 @@ export class JobQueueManager {
       title: null,
       uploader: null,
       durationSeconds: null,
-      thumbnail: null,
+      thumbnail: initialThumb,
       fileName: null,
       fileSizeBytes: null,
       errorMessage: null,
@@ -374,7 +387,18 @@ export class JobQueueManager {
       job.title = metadata.title;
       job.uploader = metadata.uploader;
       job.durationSeconds = metadata.durationSeconds;
-      job.thumbnail = metadata.thumbnail;
+      if (metadata.preview?.thumbnailUrl) {
+        job.thumbnail = metadata.preview.thumbnailUrl;
+      } else if (metadata.thumbnail && this.previewStore && /^https?:\/\//i.test(metadata.thumbnail)) {
+        job.thumbnail =
+          this.previewStore.register({
+            platform: job.platform,
+            kind: "none",
+            thumbnail: { url: metadata.thumbnail, headers: {} },
+          }).thumbnailUrl ?? job.thumbnail;
+      } else if (metadata.thumbnail) {
+        job.thumbnail = metadata.thumbnail;
+      }
 
       if (
         (metadata.mediaKind === "photo" || metadata.mediaKind === "carousel") &&

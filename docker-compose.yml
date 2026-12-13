@@ -19,14 +19,16 @@ services:
       MAX_PHOTOS_PER_JOB: ${MAX_PHOTOS_PER_JOB:-30}
       FILE_TTL_MINUTES: ${FILE_TTL_MINUTES:-60}
       JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-900}
-      # Uncomment below to enable authenticated downloads (private Reels / age-gated videos):
+      COOKIES_DIR: /app/cookies
+      PREVIEW_TEMP_DIR: /tmp/allardn-preview
+      # Optional legacy single-file fallback (for YouTube/IG/X/FB; never sent to TikTok):
       # COOKIES_FILE_PATH: /app/cookies.txt
     volumes:
       # Named Docker volumes keep temporary media & history.json outside Google Drive sync folders
       - allardn_downloads:/app/downloads
       - allardn_data:/app/data
-      # Optional writable Netscape cookies.txt mount (writable so yt-dlp can refresh session tokens):
-      # - ./cookies.txt:/app/cookies.txt
+      # Optional per-platform Netscape cookies directory (e.g. ./cookies/youtube.txt, ./cookies/tiktok.txt):
+      # - ./cookies:/app/cookies
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4000/api/health"]
       interval: 15s

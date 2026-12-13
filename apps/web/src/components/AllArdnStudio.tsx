@@ -214,6 +214,11 @@ export function AllArdnStudio() {
                 photoCount:
                   payload.photoCount !== undefined ? payload.photoCount : item.photoCount,
                 title: payload.title !== undefined ? payload.title : item.title,
+                thumbnail: payload.thumbnail !== undefined ? payload.thumbnail : item.thumbnail,
+                durationSeconds:
+                  payload.durationSeconds !== undefined
+                    ? payload.durationSeconds
+                    : item.durationSeconds,
                 fileName: payload.fileName !== undefined ? payload.fileName : item.fileName,
                 fileSizeBytes:
                   payload.fileSizeBytes !== undefined ? payload.fileSizeBytes : item.fileSizeBytes,
@@ -368,7 +373,13 @@ export function AllArdnStudio() {
     setSubmittingJob(true);
     try {
       const { job } = await createDownloadJob(inspectResult.normalizedUrl, format);
-      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
+      const enrichedJob: DownloadJob = {
+        ...job,
+        title: job.title ?? inspectResult.title,
+        thumbnail: job.thumbnail ?? inspectResult.preview?.thumbnailUrl ?? inspectResult.thumbnail,
+        durationSeconds: job.durationSeconds ?? inspectResult.durationSeconds,
+      };
+      setJobs((prev) => [enrichedJob, ...prev.filter((item) => item.id !== job.id)]);
       void loadJobs();
       void loadHealth();
     } catch (err) {

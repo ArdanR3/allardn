@@ -23,21 +23,27 @@ RUN apt-get update \
     ffmpeg \
     python3 \
     python3-venv \
+    python3-dev \
+    libffi8 \
+    libffi-dev \
+    build-essential \
     ca-certificates \
     curl \
-  && rm -rf /var/lib/apt/lists/* \
-  && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-  && chmod a+rx /usr/local/bin/yt-dlp \
-  && python3 -m venv /opt/gallery-dl-venv \
-  && /opt/gallery-dl-venv/bin/pip install --no-cache-dir --upgrade gallery-dl \
-  && ln -s /opt/gallery-dl-venv/bin/gallery-dl /usr/local/bin/gallery-dl \
+  && python3 -m venv /opt/media-venv \
+  && /opt/media-venv/bin/pip install --no-cache-dir --upgrade pip \
+  && /opt/media-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]" gallery-dl \
+  && ln -sf /opt/media-venv/bin/yt-dlp /usr/local/bin/yt-dlp \
+  && ln -sf /opt/media-venv/bin/gallery-dl /usr/local/bin/gallery-dl \
+  && /usr/local/bin/yt-dlp --list-impersonate-targets | grep -qi chrome \
   && printf '%s\n' '--js-runtimes node' '--remote-components ejs:github' > /etc/yt-dlp.conf \
-  && chmod 644 /etc/yt-dlp.conf
+  && chmod 644 /etc/yt-dlp.conf \
+  && apt-get purge -y --auto-remove build-essential python3-dev libffi-dev \
+  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system appuser \
   && useradd --system --gid appuser --create-home appuser \
-  && mkdir -p /app/downloads /app/data \
-  && chown -R appuser:appuser /app
+  && mkdir -p /app/downloads /app/data /app/cookies /tmp/allardn-preview \
+  && chown -R appuser:appuser /app /tmp/allardn-preview
 
 COPY --from=builder --chown=appuser:appuser /app/package.json ./package.json
 COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
@@ -52,7 +58,9 @@ ENV NODE_ENV=production \
     API_HOST=0.0.0.0 \
     API_PORT=4000 \
     DOWNLOADS_DIR=/app/downloads \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    COOKIES_DIR=/app/cookies \
+    PREVIEW_TEMP_DIR=/tmp/allardn-preview
 
 EXPOSE 4000
 

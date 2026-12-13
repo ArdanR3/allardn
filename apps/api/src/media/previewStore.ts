@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
-import type { InspectPreview, PreviewKind } from "@allardn/shared";
+import type { InspectPreview, Platform, PreviewKind } from "@allardn/shared";
+import type { PreviewMuxSource } from "./previewMuxer.js";
 
 export interface PreviewStreamTarget {
   url: string;
@@ -17,8 +18,11 @@ export interface PreviewImageTarget {
 
 export interface PreviewEntry {
   token: string;
+  platform: Platform;
   kind: PreviewKind;
   videoStream?: PreviewStreamTarget;
+  muxSource?: PreviewMuxSource;
+  thumbnail?: PreviewImageTarget;
   images: PreviewImageTarget[];
   note?: string;
   createdAtMs: number;
@@ -26,8 +30,11 @@ export interface PreviewEntry {
 }
 
 export interface CreatePreviewInput {
+  platform?: Platform;
   kind: PreviewKind;
   videoStream?: PreviewStreamTarget;
+  muxSource?: PreviewMuxSource;
+  thumbnail?: PreviewImageTarget;
   images?: PreviewImageTarget[];
   note?: string;
 }
@@ -36,6 +43,7 @@ export interface PreviewTokenStoreOptions {
   ttlMs?: number;
   maxEntries?: number;
   now?: () => number;
+  onEvict?: (token: string) => void;
 }
 
 const TOKEN_RE = /^[a-f0-9]{32}$/;
@@ -75,17 +83,13 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   }
 
   if (ipVersion === 6) {
-    // Strip IPv4-mapped prefix ::ffff:a.b.c.d
     const v4Mapped = clean.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
     if (v4Mapped?.[1]) {
       return isPrivateOrReservedIp(v4Mapped[1]);
     }
     if (clean === "::" || clean === "::1") return true;
-    // Unique local fc00::/7 (fc.. / fd..)
     if (clean.startsWith("fc") || clean.startsWith("fd")) return true;
-    // Link-local fe80::/10 (fe80..febf)
     if (/^fe[89ab]/.test(clean)) return true;
-    // Multicast ff00::/8
     if (clean.startsWith("ff")) return true;
     return false;
   }
@@ -122,7 +126,6 @@ export function isSafeUpstreamPreviewUrl(rawUrl: string): boolean {
   }
 
   if (net.isIP(host) !== 0) {
-    // Reject direct IP literals completely for upstream media proxy
     return false;
   }
 
@@ -171,7 +174,7 @@ export function sanitizeUpstreamHeaders(raw: unknown): Record<string, string> {
     const lower = key.toLowerCase().trim();
     if (!ALLOWED_HEADER_KEYS.has(lower)) continue;
     const cleanVal = val.replace(/[\r\n]/g, "").trim();
-    if (cleanVal.length > 0 && cleanVal.length <= 4096) {
+    if (cleanVal.length > 0 && cleanVal.length <= 8192) {
       result[key] = cleanVal;
     }
   }
@@ -183,12 +186,14 @@ export class PreviewTokenStore {
   private readonly ttlMs: number;
   private readonly maxEntries: number;
   private readonly now: () => number;
+  private readonly onEvict?: (token: string) => void;
   private cleanupTimer: NodeJS.Timeout | null = null;
 
   constructor(options?: PreviewTokenStoreOptions) {
     this.ttlMs = Math.max(1_000, options?.ttlMs ?? 15 * 60 * 1000);
     this.maxEntries = Math.max(1, options?.maxEntries ?? 200);
     this.now = options?.now ?? (() => Date.now());
+    this.onEvict = options?.onEvict;
   }
 
   public startCleanupTimer(intervalMs = 60_000): void {
@@ -220,6 +225,14 @@ export class PreviewTokenStore {
       };
     }
 
+    let safeThumbnail: PreviewImageTarget | undefined;
+    if (input.thumbnail && isSafeUpstreamPreviewUrl(input.thumbnail.url)) {
+      safeThumbnail = {
+        url: input.thumbnail.url,
+        headers: sanitizeUpstreamHeaders(input.thumbnail.headers),
+      };
+    }
+
     const safeImages: PreviewImageTarget[] = [];
     if (Array.isArray(input.images)) {
       for (const img of input.images) {
@@ -232,9 +245,19 @@ export class PreviewTokenStore {
       }
     }
 
+    // Fallback thumbnail to first slide image if no explicit thumbnail provided
+    if (!safeThumbnail && safeImages.length > 0) {
+      safeThumbnail = safeImages[0];
+    }
+
+    const safeMuxSource =
+      input.muxSource && isSafeUpstreamPreviewUrl(input.muxSource.url)
+        ? input.muxSource
+        : undefined;
+
     let resolvedKind: PreviewKind = input.kind;
     if (resolvedKind === "video" || resolvedKind === "audio") {
-      if (!safeVideoStream) {
+      if (!safeVideoStream && !safeMuxSource) {
         resolvedKind = safeImages.length > 0 ? "images" : "none";
       }
     } else if (resolvedKind === "images" && safeImages.length === 0) {
@@ -242,10 +265,14 @@ export class PreviewTokenStore {
     }
 
     const token = crypto.randomBytes(16).toString("hex");
+    const platform: Platform = input.platform ?? safeMuxSource?.platform ?? "youtube";
     const entry: PreviewEntry = {
       token,
+      platform,
       kind: resolvedKind,
       videoStream: safeVideoStream,
+      muxSource: safeMuxSource,
+      thumbnail: safeThumbnail,
       images: safeImages,
       note: input.note,
       createdAtMs: nowMs,
@@ -256,6 +283,7 @@ export class PreviewTokenStore {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey) {
         this.entries.delete(oldestKey);
+        this.onEvict?.(oldestKey);
       }
     }
     this.entries.set(token, entry);
@@ -267,11 +295,12 @@ export class PreviewTokenStore {
     const preview: InspectPreview = {
       token: entry.token,
       kind: entry.kind,
+      thumbnailUrl: `/api/preview/image/${entry.token}/thumb?platform=${entry.platform}`,
     };
 
-    if ((entry.kind === "video" || entry.kind === "audio") && entry.videoStream) {
+    if ((entry.kind === "video" || entry.kind === "audio") && (entry.videoStream || entry.muxSource)) {
       preview.videoStreamUrl = `/api/preview/stream/${entry.token}`;
-      preview.canSeek = entry.videoStream.canSeek;
+      preview.canSeek = entry.videoStream ? entry.videoStream.canSeek : true;
     }
 
     if (entry.images.length > 0) {
@@ -293,6 +322,7 @@ export class PreviewTokenStore {
     if (!entry) return null;
     if (this.now() >= entry.expiresAtMs) {
       this.entries.delete(token);
+      this.onEvict?.(token);
       return null;
     }
     return entry;
@@ -306,11 +336,23 @@ export class PreviewTokenStore {
     return entry.images[index] ?? null;
   }
 
+  public getThumbnailTarget(
+    token: string
+  ): { platform: Platform; target?: PreviewImageTarget } | null {
+    const entry = this.get(token);
+    if (!entry) return null;
+    return {
+      platform: entry.platform,
+      target: entry.thumbnail,
+    };
+  }
+
   public pruneExpired(nowMs: number = this.now()): number {
     let removed = 0;
     for (const [token, entry] of this.entries.entries()) {
       if (nowMs >= entry.expiresAtMs) {
         this.entries.delete(token);
+        this.onEvict?.(token);
         removed += 1;
       }
     }
@@ -323,6 +365,9 @@ export class PreviewTokenStore {
   }
 
   public clear(): void {
+    for (const token of this.entries.keys()) {
+      this.onEvict?.(token);
+    }
     this.entries.clear();
   }
 }

@@ -36,6 +36,8 @@ import {
   buildYtDlpThumbnailArgs,
   isAudioFormat,
 } from "./ytDlpArgs.js";
+import { resolveCookiesForPlatform } from "./cookiesResolver.js";
+import { MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS } from "./previewMuxer.js";
 import {
   isSafeUpstreamPreviewUrl,
   sanitizeUpstreamHeaders,
@@ -81,6 +83,7 @@ export interface YtDlpMediaEngineOptions {
   ffmpegBin: string;
   maxPhotosPerJob?: number;
   cookiesFilePath?: string;
+  cookiesDir?: string;
   inspectTimeoutMs?: number;
   convertImage?: ConvertImageFn;
   previewStore?: PreviewTokenStore;
@@ -95,6 +98,7 @@ export interface RawYtDlpFormat {
   acodec?: unknown;
   tbr?: unknown;
   http_headers?: unknown;
+  cookies?: unknown;
 }
 
 export interface RawYtDlpMetadata {
@@ -110,13 +114,74 @@ export interface RawYtDlpMetadata {
   vcodec?: unknown;
   acodec?: unknown;
   http_headers?: unknown;
+  cookies?: unknown;
   formats?: unknown;
+}
+
+const HEVC_CODEC_RE = /(bytevc1|hvc1|hev1|hevc|h265)/i;
+const H264_CODEC_RE = /(avc1|h264)/i;
+const YT_BOT_OR_CHALLENGE_RE =
+  /sign in to confirm|not a bot|confirm your age|http error 429|player response|unable to extract|bot check|cookies/i;
+const IMPERSONATE_MISSING_RE = /impersonate target|curl_cffi|impersonation/i;
+const TIKTOK_AUTH_OR_403_RE = /http error 403|403|forbidden|login|cookie|blocked/i;
+
+const ROTATED_YOUTUBE_USER_AGENTS = [
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+];
+
+/**
+ * Rewrites YouTube Shorts URLs (`/shorts/VIDEO_ID`) into standard `https://www.youtube.com/watch?v=VIDEO_ID`
+ * so yt-dlp extracts reliable formats and avoids Shorts-specific bot checks.
+ */
+export function normalizeYtDlpTargetUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "youtube.com" ||
+      host === "www.youtube.com" ||
+      host === "m.youtube.com"
+    ) {
+      const shortsMatch = parsed.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{6,32})(?:\/.*)?$/);
+      if (shortsMatch?.[1]) {
+        return `https://www.youtube.com/watch?v=${shortsMatch[1]}`;
+      }
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
 }
 
 function isDirectHttpProtocol(protocol: unknown): boolean {
   if (typeof protocol !== "string" || protocol.trim() === "") return true;
   const p = protocol.toLowerCase();
   return p === "https" || p === "http";
+}
+
+function isHevcCodec(vcodec: string): boolean {
+  return HEVC_CODEC_RE.test(vcodec);
+}
+
+function mergeFormatCookies(
+  headers: Record<string, string>,
+  formatCookies: unknown,
+  metaCookies: unknown
+): Record<string, string> {
+  const cookieRaw =
+    typeof formatCookies === "string" && formatCookies.trim().length > 0
+      ? formatCookies
+      : typeof metaCookies === "string" && metaCookies.trim().length > 0
+        ? metaCookies
+        : null;
+
+  if (!cookieRaw) return headers;
+  const sanitized = sanitizeUpstreamHeaders({ Cookie: cookieRaw });
+  if (sanitized.Cookie && !headers.Cookie && !headers.cookie) {
+    return { ...headers, Cookie: sanitized.Cookie };
+  }
+  return headers;
 }
 
 function inferMimeType(ext: unknown, isAudioOnly: boolean): string {
@@ -132,7 +197,8 @@ function inferMimeType(ext: unknown, isAudioOnly: boolean): string {
 }
 
 export function selectBestProgressivePreview(
-  meta: RawYtDlpMetadata
+  meta: RawYtDlpMetadata,
+  platform?: Platform
 ): { kind: "video" | "audio"; stream: PreviewStreamTarget } | null {
   const baseHeaders = sanitizeUpstreamHeaders(meta.http_headers);
   const rawFormats: RawYtDlpFormat[] = Array.isArray(meta.formats)
@@ -143,6 +209,7 @@ export function selectBestProgressivePreview(
     url: string;
     height: number;
     ext: string;
+    vcodec: string;
     tbr: number;
     headers: Record<string, string>;
   }> = [];
@@ -154,42 +221,77 @@ export function selectBestProgressivePreview(
     headers: Record<string, string>;
   }> = [];
 
+  let hasAnyVideoTrack = false;
+
   for (const fmt of rawFormats) {
+    const vcodecRaw = typeof fmt?.vcodec === "string" ? fmt.vcodec.toLowerCase().trim() : "";
+    const acodecRaw = typeof fmt?.acodec === "string" ? fmt.acodec.toLowerCase().trim() : "";
+    const ext = typeof fmt?.ext === "string" ? fmt.ext.toLowerCase().trim() : "mp4";
+
+    if (vcodecRaw !== "none" && (vcodecRaw !== "" || ext === "mp4")) {
+      hasAnyVideoTrack = true;
+    }
+
     if (typeof fmt?.url !== "string" || !isSafeUpstreamPreviewUrl(fmt.url)) continue;
     if (!isDirectHttpProtocol(fmt.protocol)) continue;
 
-    const vcodec = typeof fmt.vcodec === "string" ? fmt.vcodec.toLowerCase() : "";
-    const acodec = typeof fmt.acodec === "string" ? fmt.acodec.toLowerCase() : "";
-    const hasVideo = vcodec !== "" && vcodec !== "none";
-    const hasAudio = acodec !== "" && acodec !== "none";
-    const ext = typeof fmt.ext === "string" ? fmt.ext.toLowerCase() : "mp4";
+    // Reject HEVC/H.265 (bytevc1/hvc1/hev1) for browser preview to prevent 0:00 freeze
+    if (vcodecRaw && isHevcCodec(vcodecRaw)) continue;
+
+    const isXProgressiveMp4 =
+      platform === "x" &&
+      ext === "mp4" &&
+      vcodecRaw !== "none" &&
+      acodecRaw !== "none";
+
+    const hasVideo = (vcodecRaw !== "" && vcodecRaw !== "none") || isXProgressiveMp4;
+    const hasAudio =
+      (acodecRaw !== "" && acodecRaw !== "none" && acodecRaw !== "unknown") ||
+      isXProgressiveMp4;
+
     const tbr = typeof fmt.tbr === "number" && Number.isFinite(fmt.tbr) ? fmt.tbr : 0;
     const height = typeof fmt.height === "number" && Number.isFinite(fmt.height) ? fmt.height : 0;
-    const headers = {
-      ...baseHeaders,
-      ...sanitizeUpstreamHeaders(fmt.http_headers),
-    };
+    const mergedHeaders = mergeFormatCookies(
+      {
+        ...baseHeaders,
+        ...sanitizeUpstreamHeaders(fmt.http_headers),
+      },
+      fmt.cookies,
+      meta.cookies
+    );
 
     if (hasVideo && hasAudio) {
-      progressiveVideo.push({ url: fmt.url, height, ext, tbr, headers });
-    } else if (!hasVideo && hasAudio && (ext === "m4a" || ext === "mp3" || ext === "webm" || ext === "mp4")) {
-      progressiveAudio.push({ url: fmt.url, ext, tbr, headers });
+      progressiveVideo.push({
+        url: fmt.url,
+        height,
+        ext,
+        vcodec: vcodecRaw,
+        tbr,
+        headers: mergedHeaders,
+      });
+    } else if (
+      !hasVideo &&
+      hasAudio &&
+      (ext === "m4a" || ext === "mp3" || ext === "webm" || ext === "mp4")
+    ) {
+      progressiveAudio.push({ url: fmt.url, ext, tbr, headers: mergedHeaders });
     }
   }
 
   if (progressiveVideo.length > 0) {
-    // Score candidates: prefer MP4 progressive between 360p and 720p closest to 720p
-    const score = (c: { height: number; ext: string; tbr: number }) => {
+    // Score candidates: strongly prefer H.264 (avc1) MP4 between 360p and 720p
+    const score = (c: { height: number; ext: string; vcodec: string; tbr: number }) => {
+      const h264Bonus = H264_CODEC_RE.test(c.vcodec) ? 2000 : 0;
       const mp4Bonus = c.ext === "mp4" ? 1000 : 0;
       let resScore = 0;
       if (c.height >= 360 && c.height <= 720) {
-        resScore = 500 + c.height; // 720p beats 480p beats 360p
+        resScore = 500 + c.height;
       } else if (c.height > 720) {
-        resScore = 400 - Math.min(300, (c.height - 720) / 4); // prefer closest to 720p if >720p
+        resScore = 400 - Math.min(300, (c.height - 720) / 4);
       } else {
         resScore = 200 + c.height;
       }
-      return mp4Bonus + resScore + Math.min(50, c.tbr / 100);
+      return h264Bonus + mp4Bonus + resScore + Math.min(50, c.tbr / 100);
     };
 
     progressiveVideo.sort((a, b) => score(b) - score(a));
@@ -205,26 +307,29 @@ export function selectBestProgressivePreview(
     };
   }
 
-  // Fallback: top-level direct progressive URL (common on X / TikTok / Facebook single-stream extractors)
+  // Fallback: top-level direct progressive URL (skip HEVC so TikTok/IG never freeze at 0:00)
   if (
     typeof meta.url === "string" &&
     isSafeUpstreamPreviewUrl(meta.url) &&
     isDirectHttpProtocol(meta.protocol)
   ) {
     const vcodec = typeof meta.vcodec === "string" ? meta.vcodec.toLowerCase() : "";
-    const isAudioOnly = vcodec === "none";
-    return {
-      kind: isAudioOnly ? "audio" : "video",
-      stream: {
-        url: meta.url,
-        headers: baseHeaders,
-        mimeType: inferMimeType(meta.ext, isAudioOnly),
-        canSeek: true,
-      },
-    };
+    if (!isHevcCodec(vcodec)) {
+      const isAudioOnly = vcodec === "none";
+      return {
+        kind: isAudioOnly ? "audio" : "video",
+        stream: {
+          url: meta.url,
+          headers: mergeFormatCookies(baseHeaders, undefined, meta.cookies),
+          mimeType: inferMimeType(meta.ext, isAudioOnly),
+          canSeek: true,
+        },
+      };
+    }
   }
 
-  if (progressiveAudio.length > 0) {
+  // Only return audio-only preview if there are NO video tracks at all (otherwise let on-demand muxer build full MP4)
+  if (!hasAnyVideoTrack && progressiveAudio.length > 0) {
     progressiveAudio.sort((a, b) => {
       const aMp4 = a.ext === "m4a" || a.ext === "mp4" || a.ext === "mp3" ? 1 : 0;
       const bMp4 = b.ext === "m4a" || b.ext === "mp4" || b.ext === "mp3" ? 1 : 0;
@@ -337,6 +442,7 @@ export class YtDlpMediaEngine implements MediaEngine {
   private readonly ffmpegBin: string;
   private readonly maxPhotosPerJob: number;
   private readonly cookiesFilePath?: string;
+  private readonly cookiesDir?: string;
   private readonly inspectTimeoutMs: number;
   private readonly convertImage?: ConvertImageFn;
   private readonly previewStore?: PreviewTokenStore;
@@ -347,9 +453,17 @@ export class YtDlpMediaEngine implements MediaEngine {
     this.ffmpegBin = options.ffmpegBin;
     this.maxPhotosPerJob = Math.max(1, options.maxPhotosPerJob ?? 30);
     this.cookiesFilePath = options.cookiesFilePath;
+    this.cookiesDir = options.cookiesDir;
     this.inspectTimeoutMs = options.inspectTimeoutMs ?? 30_000;
     this.convertImage = options.convertImage;
     this.previewStore = options.previewStore;
+  }
+
+  private getPlatformCookies(platform: Platform): string | undefined {
+    return resolveCookiesForPlatform(platform, {
+      cookiesDir: this.cookiesDir,
+      legacyCookiesFilePath: this.cookiesFilePath,
+    });
   }
 
   public async checkBinaries(): Promise<{
@@ -399,16 +513,89 @@ export class YtDlpMediaEngine implements MediaEngine {
     normalizedUrl: string,
     platform: Platform
   ): Promise<InspectResponse> {
-    const args = buildInspectArgs(normalizedUrl, {
-      cookiesFilePath: this.cookiesFilePath,
-    });
+    const targetUrl = normalizeYtDlpTargetUrl(normalizedUrl);
+    const platformCookies = this.getPlatformCookies(platform);
 
-    const stdout = await this.spawnCaptureStdout(
-      this.ytDlpBin,
-      args,
-      this.inspectTimeoutMs,
-      "yt-dlp"
-    );
+    const runInspectAttempt = async (opts: {
+      cookiesPath?: string;
+      impersonate?: string;
+      userAgent?: string;
+      extractorArgs?: string[];
+    }): Promise<string> => {
+      const args = buildInspectArgs(targetUrl, {
+        platform,
+        cookiesFilePath: opts.cookiesPath,
+        impersonate: opts.impersonate,
+        userAgent: opts.userAgent,
+        extractorArgs: opts.extractorArgs,
+      });
+      return this.spawnCaptureStdout(this.ytDlpBin, args, this.inspectTimeoutMs, "yt-dlp");
+    };
+
+    let stdout: string;
+    let activeCookiesUsed: string | undefined = platformCookies;
+
+    if (platform === "tiktok") {
+      // TikTok: use --impersonate chrome WITHOUT cookies first (never pass YouTube cookies);
+      // retry with isolated cookies/tiktok.txt only if 403/auth required
+      activeCookiesUsed = undefined;
+      try {
+        stdout = await runInspectAttempt({ impersonate: "chrome" });
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        if (IMPERSONATE_MISSING_RE.test(msg)) {
+          stdout = await runInspectAttempt({
+            impersonate: "",
+            cookiesPath: platformCookies,
+          });
+          activeCookiesUsed = platformCookies;
+        } else if (platformCookies && TIKTOK_AUTH_OR_403_RE.test(msg)) {
+          activeCookiesUsed = platformCookies;
+          stdout = await runInspectAttempt({
+            impersonate: "chrome",
+            cookiesPath: platformCookies,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+    } else if (platform === "youtube") {
+      try {
+        stdout = await runInspectAttempt({ cookiesPath: platformCookies });
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        if (!YT_BOT_OR_CHALLENGE_RE.test(msg)) {
+          throw firstErr;
+        }
+
+        // Auto-retry YouTube/Shorts with rotated User-Agent + web/mweb client + cookie fallback
+        let retryError: unknown = firstErr;
+        let recovered: string | null = null;
+        for (const ua of ROTATED_YOUTUBE_USER_AGENTS) {
+          try {
+            recovered = await runInspectAttempt({
+              cookiesPath: platformCookies,
+              userAgent: ua,
+              extractorArgs: ["youtube:player_client=web,mweb"],
+            });
+            break;
+          } catch (err) {
+            retryError = err;
+          }
+        }
+
+        if (!recovered) {
+          const reason = retryError instanceof Error ? retryError.message : String(retryError);
+          const cookieHint = platformCookies
+            ? `File cookie (${path.basename(platformCookies)}) aktif tetapi mungkin perlu diekspor ulang.`
+            : "Pasang cookies/youtube.txt (COOKIES_DIR) untuk melewati verifikasi bot YouTube.";
+          throw new Error(`${reason} — ${cookieHint}`);
+        }
+        stdout = recovered;
+      }
+    } else {
+      stdout = await runInspectAttempt({ cookiesPath: platformCookies });
+    }
 
     let meta: RawYtDlpMetadata;
     try {
@@ -417,7 +604,12 @@ export class YtDlpMediaEngine implements MediaEngine {
       throw new Error("Metadata dari yt-dlp tidak dapat diparsing sebagai JSON valid.");
     }
 
-    if (Array.isArray(meta.formats) && meta.formats.length > 0 && !hasAnyVideoOrAudioStream(meta.formats)) {
+    if (
+      Array.isArray(meta.formats) &&
+      meta.formats.length > 0 &&
+      !hasAnyVideoOrAudioStream(meta.formats) &&
+      platform !== "x"
+    ) {
       throw new Error("No video formats found on this post.");
     }
 
@@ -437,17 +629,40 @@ export class YtDlpMediaEngine implements MediaEngine {
         ? Math.round(meta.duration)
         : null;
 
-    const selectedPreview = selectBestProgressivePreview(meta);
+    const rawThumbnail = sanitizeThumbnail(meta.thumbnail);
+    const thumbHeaders = sanitizeUpstreamHeaders(meta.http_headers);
+    const selectedPreview = selectBestProgressivePreview(meta, platform);
+    const canOnDemandMux =
+      !selectedPreview &&
+      (durationSeconds === null || durationSeconds <= MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS);
+
     const preview = this.previewStore
       ? selectedPreview
         ? this.previewStore.register({
+            platform,
             kind: selectedPreview.kind,
             videoStream: selectedPreview.stream,
+            thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
           })
-        : this.previewStore.register({
-            kind: "none",
-            note: "Sumber memakai stream DASH/HLS terpisah tanpa MP4 progresif langsung. Pilih format MP4/MP3 untuk mengunduh penuh.",
-          })
+        : canOnDemandMux
+          ? this.previewStore.register({
+              platform,
+              kind: "video",
+              muxSource: {
+                url: targetUrl,
+                platform,
+                durationSeconds,
+                cookiesFilePath: activeCookiesUsed,
+              },
+              thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
+              note: "Stream DASH/HLS terpisah otomatis di-mux on-demand ke MP4 faststart saat diputar.",
+            })
+          : this.previewStore.register({
+              platform,
+              kind: "none",
+              thumbnail: rawThumbnail ? { url: rawThumbnail, headers: thumbHeaders } : undefined,
+              note: "Video DASH/HLS berdurasi >10 menit — langsung pilih kualitas MP4/MP3 untuk mengunduh penuh.",
+            })
       : undefined;
 
     return {
@@ -458,7 +673,7 @@ export class YtDlpMediaEngine implements MediaEngine {
       title,
       uploader,
       durationSeconds,
-      thumbnail: sanitizeThumbnail(meta.thumbnail),
+      thumbnail: preview?.thumbnailUrl ?? rawThumbnail,
       availableFormats: buildAvailableFormats(meta.formats),
       availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
       ...(preview ? { preview } : {}),
@@ -469,8 +684,9 @@ export class YtDlpMediaEngine implements MediaEngine {
     normalizedUrl: string,
     platform: Platform
   ): Promise<InspectResponse> {
+    const platformCookies = this.getPlatformCookies(platform);
     const args = buildGalleryDlInspectArgs(normalizedUrl, {
-      cookiesFilePath: this.cookiesFilePath,
+      cookiesFilePath: platformCookies,
       maxPhotos: this.maxPhotosPerJob,
     });
 
@@ -484,7 +700,11 @@ export class YtDlpMediaEngine implements MediaEngine {
     const parsed = parseGalleryDlDumpJson(stdout);
     const preview = this.previewStore
       ? this.previewStore.register({
+          platform,
           kind: parsed.imageUrls.length > 0 ? "images" : "none",
+          thumbnail: parsed.thumbnail
+            ? { url: parsed.thumbnail, headers: parsed.httpHeaders }
+            : undefined,
           images: parsed.imageUrls.map((url) => ({
             url,
             headers: parsed.httpHeaders,
@@ -504,7 +724,7 @@ export class YtDlpMediaEngine implements MediaEngine {
       title: parsed.title,
       uploader: parsed.uploader,
       durationSeconds: null,
-      thumbnail: parsed.thumbnail,
+      thumbnail: preview?.thumbnailUrl ?? parsed.thumbnail,
       availableFormats: [],
       availablePhotoFormats: [...DEFAULT_PHOTO_FORMAT_OPTIONS],
       ...(preview ? { preview } : {}),
@@ -604,18 +824,28 @@ export class YtDlpMediaEngine implements MediaEngine {
           phase: "downloading",
         });
 
+        const validatedPhoto = validateMediaUrl(params.url);
+        const photoPlatform: Platform | undefined = validatedPhoto.valid
+          ? validatedPhoto.platform
+          : undefined;
+        const photoCookies = photoPlatform
+          ? this.getPlatformCookies(photoPlatform)
+          : this.cookiesFilePath;
+        const targetPhotoUrl = normalizeYtDlpTargetUrl(params.url);
+
         const bin = isPhotoPost ? this.galleryDlBin : this.ytDlpBin;
         const args = isPhotoPost
           ? buildGalleryDlDownloadArgs({
-              url: params.url,
+              url: targetPhotoUrl,
               targetDir: stageDir,
-              cookiesFilePath: this.cookiesFilePath,
+              cookiesFilePath: photoCookies,
               maxPhotos: this.maxPhotosPerJob,
             })
           : buildYtDlpThumbnailArgs({
-              url: params.url,
+              url: targetPhotoUrl,
               outputTemplate: path.join(stageDir, "cover.%(ext)s"),
-              cookiesFilePath: this.cookiesFilePath,
+              platform: photoPlatform,
+              cookiesFilePath: photoCookies,
             });
 
         await new Promise<void>((resolve, reject) => {
@@ -729,12 +959,18 @@ export class YtDlpMediaEngine implements MediaEngine {
     let cancelled = false;
     let timedOut = false;
 
+    const validated = validateMediaUrl(params.url);
+    const platform: Platform | undefined = validated.valid ? validated.platform : undefined;
+    const targetUrl = normalizeYtDlpTargetUrl(params.url);
+    const platformCookies = platform ? this.getPlatformCookies(platform) : this.cookiesFilePath;
+
     const outputTemplate = path.join(params.downloadsDir, `${params.jobId}.%(ext)s`);
     const args = buildDownloadArgs({
-      url: params.url,
+      url: targetUrl,
       format: params.format,
       outputTemplate,
-      cookiesFilePath: this.cookiesFilePath,
+      platform,
+      cookiesFilePath: platformCookies,
     });
 
     const child = spawn(this.ytDlpBin, args, { shell: false, windowsHide: true });

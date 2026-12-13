@@ -106,7 +106,8 @@ Setelah container sehat, buka:
 - **Strict 5-Platform Hostname Whitelist (`@allardn/shared`):** Hanya mengizinkan protokol `https:` dan `http:` untuk daftar domain resmi 5 platform. Menolak kredensial (`user:pass@`), port kustom, IP mentah (`127.0.0.1`, `169.254.169.254`, `[::1]`), `localhost`, karakter kontrol, dan argumen diawali `-`.
 - **Anti-Command Injection:** Seluruh eksekusi `yt-dlp`, `gallery-dl`, dan `FFmpeg` dijalankan via `child_process.spawn(..., { shell: false })` dengan flag aman (`--no-playlist`, `--no-exec`, `--restrict-filenames`, `--range 1-30`) serta pemisah `--` tepat sebelum URL target.
 - **Smart Inspect Fallback & Auto-Packaging Foto/Carousel:** Saat URL berupa postingan foto atau carousel (misal TikTok `/photo/` atau post foto IG/X/FB), inspeksi otomatis beralih ke `gallery-dl --dump-json`. Hasil 1 foto dikirim langsung sebagai gambar (`.webp`/`.jpg`/`.png`), sedangkan carousel (>1 foto, batas `MAX_PHOTOS_PER_JOB=30`) otomatis dikemas ke 1 arsip `.zip` lintas-OS menggunakan `fflate`.
-- **Anti-SSRF Full Streaming & Photo Preview Proxy (`/api/preview/*`):** Token ephemeral 15 menit menyimpan target stream/gambar tervalidasi di memori tanpa menerima URL mentah dari client. Mendukung penerusan header `Range` (`206 Partial Content`) untuk *seeking* video penuh serta pratinjau galeri carousel resolusi penuh dengan validasi DNS, blokir IP privat/metadata pada setiap hop redirect, penolakan SVG, dan pembatalan stream otomatis saat koneksi ditutup.
+- **Anti-SSRF Full Streaming, Thumbnail & On-Demand Mux Preview Proxy (`/api/preview/*`):** Token ephemeral 15 menit menyimpan target stream/gambar/thumbnail tervalidasi di memori tanpa menerima URL mentah dari client. Mendukung penerusan header `Range` (`206 Partial Content`), proxy thumbnail (`/api/preview/image/:token/thumb`) dengan fallback platform otomatis, serta on-demand DASH/HLS MP4 `faststart` muxer untuk Instagram Reels & YouTube (<=10 menit) dengan single-flight lock dan auto-cleanup 15 menit.
+- **Per-Platform Cookie Isolation & TikTok Impersonation:** Mendukung direktori `COOKIES_DIR` (`cookies/youtube.txt`, `cookies/tiktok.txt`, dll.) agar cookie YouTube tidak pernah bocor ke TikTok, normalisasi otomatis YouTube Shorts ke `/watch?v=`, serta `yt-dlp[default,curl-cffi]` (`--impersonate chrome`) dan prioritas codec H.264 (`avc1`) di Docker.
 - **Broadcast Editorial Motion UI (v3):** Tema default **Editorial Light** dengan tombol switch **Obsidian Dark** (`localStorage`), Permanent Crimson Left Rail, Crimson Overlay Drawer, Diagonal Vector Wipe (`prefers-reduced-motion` compliant), 5-Platform Tilted Showcase Carousel, Interactive Hover-Preview Queue Table, dan Bottom DAW Status Bar.
 - **Path Traversal Guard:** Pengiriman file (`GET /api/jobs/:id/file`) memvalidasi resolusi jalur ketat di dalam `DOWNLOADS_DIR`, memblokir `../`, pemisah subdirektori, dan null byte, serta mengirim `Content-Disposition: attachment` yang tersanitasi dan `X-Content-Type-Options: nosniff`.
 - **Bounded Queue & Auto-Cleanup TTL:** Membatasi konkurensi (`MAX_CONCURRENT_JOBS=2`), batas durasi maksimal (`MAX_DURATION_SECONDS=3600`), pembatalan proses aktif beserta penghapusan folder/file parsial, penyimpanan atomik `history.json`, dan pembersihan otomatis file kedaluwarsa setelah 60 menit (`FILE_TTL_MINUTES=60`).
@@ -164,11 +165,11 @@ docker compose build --no-cache api && docker compose up -d api
 
 ## Pengujian & Verifikasi
 
-```bash
+```text
 npm run typecheck   # TypeScript strict di packages/shared, apps/api, apps/web
-npm test            # 37 unit test Vitest (URL validator, preview token/Range 206 proxy, yt-dlp/gallery-dl, ZIP, CORS/URL, queue, API)
+npm test            # 45 unit test Vitest (URL validator, cookies isolation, Shorts, TikTok H.264, X MP4, on-demand muxer, Range 206, queue, API)
 npm run build       # Build shared, Fastify API, dan Next.js 15 standalone
-npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, video/lightbox preview, MP4/MP3/ZIP SSE, 0 console error)
+npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, video/lightbox/thumb proxy, MP4/MP3/ZIP SSE, 0 console error)
 ```
 
 ---

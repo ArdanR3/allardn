@@ -17,6 +17,8 @@ coverage
 test-results
 playwright-report
 cookies.txt
+cookies
+cookies/*.txt
 docker-compose.override.yml
 *.pem
 *.key

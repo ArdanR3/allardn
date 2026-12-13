@@ -11,6 +11,7 @@ import {
   type JobProgressEvent,
 } from "@allardn/shared";
 import { isAllowedCorsOrigin, type ApiConfig } from "./config.js";
+import { OnDemandPreviewMuxer } from "./media/previewMuxer.js";
 import {
   createPreviewProxyHandlers,
   type PreviewFetchFn,
@@ -24,6 +25,7 @@ export interface BuildAppDeps {
   engine: MediaEngine;
   queue: JobQueueManager;
   previewStore?: PreviewTokenStore;
+  previewMuxer?: OnDemandPreviewMuxer;
   previewFetch?: PreviewFetchFn;
   previewDnsLookup?: DnsLookupFn;
   logger?: boolean;
@@ -34,8 +36,15 @@ const uuidParamSchema = z.string().uuid("ID job harus berupa UUID valid.");
 export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   const { config, engine, queue } = deps;
   const previewStore = deps.previewStore ?? new PreviewTokenStore();
+  const previewMuxer =
+    deps.previewMuxer ??
+    new OnDemandPreviewMuxer({
+      previewTempDir: config.previewTempDir,
+      ytDlpBin: config.ytDlpBin,
+    });
   const previewProxy = createPreviewProxyHandlers({
     store: previewStore,
+    muxer: previewMuxer,
     fetchFn: deps.previewFetch,
     dnsLookup: deps.previewDnsLookup,
   });
@@ -99,7 +108,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     }
   });
 
-  app.post("/api/jobs", async (request, reply) => {
+  const handleCreateJob = async (request: { body: unknown }, reply: { status: (code: number) => { send: (payload: unknown) => unknown } }) => {
     const parsed = CreateJobRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({
@@ -123,7 +132,10 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
         error: error instanceof Error ? error.message : "Gagal membuat job unduhan.",
       });
     }
-  });
+  };
+
+  app.post("/api/jobs", handleCreateJob);
+  app.post("/api/download", handleCreateJob);
 
   app.get("/api/jobs", async (_request, reply) => {
     return reply.status(200).send({
@@ -261,6 +273,10 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
   app.get<{ Params: { token: string } }>(
     "/api/preview/stream/:token",
     previewProxy.handleStream
+  );
+  app.get<{ Params: { token: string }; Querystring: { platform?: string } }>(
+    "/api/preview/image/:token/thumb",
+    previewProxy.handleThumbnail
   );
   app.get<{ Params: { token: string; index: string } }>(
     "/api/preview/image/:token/:index",

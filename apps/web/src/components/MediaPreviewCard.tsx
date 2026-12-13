@@ -55,8 +55,13 @@ export function MediaPreviewCard({
   const [thumbFailed, setThumbFailed] = useState(false);
   const [stageMode, setStageMode] = useState<"player" | "poster">("player");
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [detectedDuration, setDetectedDuration] = useState<number | null>(
+    media.durationSeconds
+  );
 
   const preview = media.preview;
+  const rawThumbRef = preview?.thumbnailUrl ?? media.thumbnail;
+  const resolvedThumbSrc = rawThumbRef ? resolvePreviewAssetUrl(rawThumbRef) : null;
   const resolvedVideoSrc =
     preview?.kind === "video" && preview.videoStreamUrl
       ? resolvePreviewAssetUrl(preview.videoStreamUrl)
@@ -75,7 +80,8 @@ export function MediaPreviewCard({
     setThumbFailed(false);
     setStageMode("player");
     setActiveSlideIdx(0);
-  }, [media.normalizedUrl, media.mediaKind]);
+    setDetectedDuration(media.durationSeconds);
+  }, [media.normalizedUrl, media.mediaKind, media.durationSeconds]);
 
   const availableVideoSet = new Set(media.availableFormats.map((item) => item.format));
   const activeFormat =
@@ -119,7 +125,7 @@ export function MediaPreviewCard({
       subtitle: `${PLATFORM_LABELS[media.platform]} · Full Seeking Stream Preview`,
       badge: PLATFORM_LABELS[media.platform].toUpperCase(),
       videoSrc: resolvedVideoSrc,
-      poster: media.thumbnail ?? undefined,
+      poster: resolvedThumbSrc ?? undefined,
     });
   };
 
@@ -127,8 +133,8 @@ export function MediaPreviewCard({
     const slides =
       resolvedImageSlides.length > 0
         ? resolvedImageSlides
-        : media.thumbnail
-          ? [media.thumbnail]
+        : resolvedThumbSrc
+          ? [resolvedThumbSrc]
           : [];
     if (slides.length === 0) return;
     onOpenTheater({
@@ -197,7 +203,7 @@ export function MediaPreviewCard({
                 </>
               )}
 
-              {(resolvedImageSlides.length > 0 || (isPhotoOnly && media.thumbnail)) && (
+              {(resolvedImageSlides.length > 0 || (isPhotoOnly && resolvedThumbSrc)) && (
                 <button
                   type="button"
                   data-testid="open-lightbox-btn"
@@ -217,10 +223,16 @@ export function MediaPreviewCard({
                 key={resolvedVideoSrc}
                 data-testid="inline-video-preview"
                 src={resolvedVideoSrc}
-                poster={media.thumbnail ?? undefined}
+                poster={resolvedThumbSrc ?? undefined}
                 controls
                 playsInline
                 preload="metadata"
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) {
+                    setDetectedDuration(Math.round(d));
+                  }
+                }}
                 className="h-full w-full bg-black object-contain"
               />
             ) : resolvedImageSlides.length > 0 ? (
@@ -264,10 +276,10 @@ export function MediaPreviewCard({
                   </>
                 )}
               </div>
-            ) : media.thumbnail && !thumbFailed ? (
+            ) : resolvedThumbSrc && !thumbFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={media.thumbnail}
+                src={resolvedThumbSrc}
                 alt={`Thumbnail ${media.title}`}
                 referrerPolicy="no-referrer"
                 onError={() => setThumbFailed(true)}
@@ -293,6 +305,12 @@ export function MediaPreviewCard({
                 src={resolvedAudioSrc}
                 controls
                 preload="metadata"
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) {
+                    setDetectedDuration(Math.round(d));
+                  }
+                }}
                 className="w-full"
               />
             </div>
@@ -341,7 +359,7 @@ export function MediaPreviewCard({
               {PLATFORM_LABELS[media.platform]} ·{" "}
               {isPhotoOnly
                 ? `${media.photoCount ?? 1} SLIDE`
-                : formatBroadcastDuration(media.durationSeconds)}
+                : formatBroadcastDuration(detectedDuration ?? media.durationSeconds)}
             </span>
             {preview?.note && (
               <span className="text-[11px] text-[#FFADC9]">{preview.note}</span>

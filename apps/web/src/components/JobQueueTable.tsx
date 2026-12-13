@@ -8,9 +8,10 @@ import {
   type DownloadJob,
   type MediaFormat,
 } from "@allardn/shared";
-import { getJobFileUrl } from "@/lib/apiClient";
+import { getJobFileUrl, resolvePreviewAssetUrl } from "@/lib/apiClient";
 import {
   formatBytes,
+  formatDuration,
   getFormatDisplay,
   getStatusDisplay,
 } from "@/lib/formatters";
@@ -48,13 +49,21 @@ export function JobQueueTable({
   const reducedMotion = useReducedMotion();
   const [hoveredJob, setHoveredJob] = useState<DownloadJob | null>(null);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [failedThumbIds, setFailedThumbIds] = useState<Set<string>>(() => new Set());
 
   const handleRowMove = (event: MouseEvent<HTMLElement>, job: DownloadJob) => {
     setHoveredJob(job);
-    const maxX = typeof window !== "undefined" ? window.innerWidth - 196 : event.clientX;
+    const maxX = typeof window !== "undefined" ? window.innerWidth - 264 : event.clientX;
     const clampedX = Math.max(88, Math.min(maxX, event.clientX + 24));
-    const clampedY = Math.max(84, event.clientY - 166);
+    const clampedY = Math.max(76, event.clientY - 216);
     setCursorPos({ x: clampedX, y: clampedY });
+  };
+
+  const getHoverThumbUrl = (job: DownloadJob): string => {
+    if (job.thumbnail && !failedThumbIds.has(job.id)) {
+      return resolvePreviewAssetUrl(job.thumbnail);
+    }
+    return `/showcase/${job.platform}.jpg`;
   };
 
   return (
@@ -457,52 +466,110 @@ export function JobQueueTable({
       )}
 
       {/* Floating Cursor-Follow Thumbnail Preview Card (Desktop Hover Only) */}
-      {hoveredJob && (
-        <motion.div
-          aria-hidden="true"
-          data-testid="queue-hover-preview"
-          initial={reducedMotion ? false : { opacity: 0, scale: 0.94 }}
-          animate={{
-            opacity: 1,
-            scale: 1,
-            x: cursorPos.x,
-            y: cursorPos.y,
-          }}
-          transition={
-            reducedMotion
-              ? { duration: 0.05 }
-              : { type: "spring", duration: 0.24, bounce: 0 }
-          }
-          className="pointer-events-none fixed left-0 top-0 z-40 hidden w-[164px] overflow-hidden border border-white/25 bg-[#121015] shadow-[var(--shadow-float)] md:block"
-        >
-          {hoveredJob.thumbnail ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={hoveredJob.thumbnail}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="aspect-[4/3] w-full object-cover"
-            />
-          ) : (
-            <div className="flex aspect-[4/3] w-full flex-col justify-between bg-[#1B161E] p-3 text-white">
-              <span className="font-mono-tech self-start bg-[var(--accent-crimson)] px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider">
+      {hoveredJob && (() => {
+        const hoverStatus = getStatusDisplay(hoveredJob.status, hoveredJob.phase, hoveredJob.format);
+        const hoverFormat = getFormatDisplay(hoveredJob.format, {
+          fileName: hoveredJob.fileName,
+          mediaKind: hoveredJob.mediaKind,
+          photoCount: hoveredJob.photoCount,
+        });
+        const hoverPct = Math.max(0, Math.min(100, Math.round(hoveredJob.percent)));
+        const hoverThumbSrc = getHoverThumbUrl(hoveredJob);
+        const isPhotoHover =
+          hoveredJob.mediaKind === "photo" || hoveredJob.mediaKind === "carousel";
+        const durationBadge = isPhotoHover
+          ? `${hoveredJob.photoCount ?? 1} FOTO`
+          : formatDuration(hoveredJob.durationSeconds);
+
+        return (
+          <motion.div
+            aria-hidden="true"
+            data-testid="queue-hover-preview"
+            initial={reducedMotion ? false : { opacity: 0, scale: 0.94 }}
+            animate={{
+              opacity: 1,
+              scale: 1,
+              x: cursorPos.x,
+              y: cursorPos.y,
+            }}
+            transition={
+              reducedMotion
+                ? { duration: 0.05 }
+                : { type: "spring", duration: 0.24, bounce: 0 }
+            }
+            className="pointer-events-none fixed left-0 top-0 z-40 hidden w-[240px] overflow-hidden border border-white/25 bg-[#121015] shadow-[var(--shadow-float)] md:block"
+          >
+            {/* Full 16:9 Proxied Thumbnail Stage with Platform Fallback */}
+            <div className="relative aspect-video w-full overflow-hidden bg-[#1D1822]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                key={hoverThumbSrc}
+                src={hoverThumbSrc}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  if (!failedThumbIds.has(hoveredJob.id)) {
+                    setFailedThumbIds((prev) => new Set(prev).add(hoveredJob.id));
+                  }
+                }}
+                className="h-full w-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/35" />
+
+              {/* Platform Badge (Top-Left) */}
+              <span className="font-mono-tech absolute left-2 top-2 bg-[var(--accent-crimson)] px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white shadow-sm">
                 {PLATFORM_LABELS[hoveredJob.platform]}
               </span>
-              <span className="font-mono-tech text-[11px] font-semibold text-white/90">
-                {getFormatDisplay(hoveredJob.format, {
-                  fileName: hoveredJob.fileName,
-                  mediaKind: hoveredJob.mediaKind,
-                  photoCount: hoveredJob.photoCount,
-                }).shortLabel}
+
+              {/* Format Badge (Top-Right) */}
+              <span className="font-mono-tech absolute right-2 top-2 bg-black/75 px-1.5 py-0.5 text-[9.5px] font-semibold text-white">
+                {hoverFormat.shortLabel}
+              </span>
+
+              {/* Duration / Slide Pill (Bottom-Right) */}
+              <span className="font-mono-tech absolute bottom-2 right-2 bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                {durationBadge}
               </span>
             </div>
-          )}
-          <div className="flex items-center justify-between gap-2 bg-[#0C0709] px-2.5 py-1.5 font-mono-tech text-[10px] text-white">
-            <span className="truncate font-medium">{hoveredJob.title ?? "Media Job"}</span>
-            <span className="shrink-0 font-bold text-[#FFD6E5]">{Math.round(hoveredJob.percent)}%</span>
-          </div>
-        </motion.div>
-      )}
+
+            {/* Crisp Editorial Status & Progress Bar Footer */}
+            <div className="space-y-1.5 bg-[#0C0709] px-3 py-2.5 text-white">
+              <p className="truncate text-[11.5px] font-semibold leading-tight text-white">
+                {hoveredJob.title ?? hoveredJob.url}
+              </p>
+
+              <div className="flex items-center justify-between gap-2 font-mono-tech text-[10px]">
+                <span className="font-semibold text-[#FFD6E5]">
+                  {hoverStatus.label}
+                  {hoveredJob.fileSizeBytes ? ` · ${formatBytes(hoveredJob.fileSizeBytes)}` : ""}
+                </span>
+                <span className="font-bold text-white">{hoverPct}%</span>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                <div
+                  className={`h-full transition-[width] duration-200 ${
+                    hoveredJob.status === "failed"
+                      ? "bg-[#F87171]"
+                      : hoveredJob.status === "completed"
+                        ? "bg-[#4ADE80]"
+                        : "bg-[var(--accent-crimson)]"
+                  }`}
+                  style={{
+                    width: `${
+                      hoveredJob.status === "completed"
+                        ? 100
+                        : hoveredJob.status === "failed"
+                          ? 100
+                          : Math.max(6, hoverPct)
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          </motion.div>
+        );
+      })()}
     </section>
   );
 }

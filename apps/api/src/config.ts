@@ -12,6 +12,8 @@ export interface ApiConfig {
   fileTtlMinutes: number;
   jobTimeoutSeconds: number;
   cookiesFilePath?: string;
+  cookiesDir?: string;
+  previewTempDir: string;
   ytDlpBin: string;
   galleryDlBin: string;
   ffmpegBin: string;
@@ -38,6 +40,14 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ? path.resolve(env.COOKIES_FILE_PATH.trim())
     : undefined;
 
+  const cookiesDir = env.COOKIES_DIR?.trim()
+    ? path.resolve(env.COOKIES_DIR.trim())
+    : undefined;
+
+  const previewTempDir = env.PREVIEW_TEMP_DIR?.trim()
+    ? path.resolve(env.PREVIEW_TEMP_DIR.trim())
+    : path.join(os.tmpdir(), "allardn-preview");
+
   return {
     host: env.API_HOST?.trim() || "0.0.0.0",
     port: parsePositiveInt(env.API_PORT, 4000, 1, 65535),
@@ -49,6 +59,8 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     fileTtlMinutes: parsePositiveInt(env.FILE_TTL_MINUTES, 60, 1, 1440),
     jobTimeoutSeconds: parsePositiveInt(env.JOB_TIMEOUT_SECONDS, 900, 15, 7200),
     cookiesFilePath,
+    cookiesDir,
+    previewTempDir,
     ytDlpBin: env.YTDLP_BIN?.trim() || "yt-dlp",
     galleryDlBin: env.GALLERY_DL_BIN?.trim() || "gallery-dl",
     ffmpegBin: env.FFMPEG_BIN?.trim() || "ffmpeg",
