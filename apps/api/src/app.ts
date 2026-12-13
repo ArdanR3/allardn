@@ -40,7 +40,9 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
     deps.previewMuxer ??
     new OnDemandPreviewMuxer({
       previewTempDir: config.previewTempDir,
+      cookiesTempDir: config.cookiesTempDir,
       ytDlpBin: config.ytDlpBin,
+      ytPotProviderUrl: config.ytPotProviderUrl,
     });
   const previewProxy = createPreviewProxyHandlers({
     store: previewStore,
@@ -80,6 +82,7 @@ export async function buildApp(deps: BuildAppDeps): Promise<FastifyInstance> {
       uptimeSeconds: Math.round((Date.now() - startedAtMs) / 1000),
       binaries,
       queue: queue.getStats(),
+      potProviderConfigured: Boolean(config.ytPotProviderUrl),
     };
     return reply.status(200).send(payload);
   });

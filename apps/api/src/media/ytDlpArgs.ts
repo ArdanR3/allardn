@@ -8,6 +8,20 @@ export interface CookiesOptions {
   impersonate?: string;
   userAgent?: string;
   extractorArgs?: string[];
+  ytPotProviderUrl?: string;
+}
+
+export function normalizePotProviderUrl(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    if (parsed.username !== "" || parsed.password !== "") return undefined;
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
 }
 
 export interface BuildDownloadArgsParams extends CookiesOptions {
@@ -81,12 +95,32 @@ function appendRuntimeOptions(args: string[], options?: CookiesOptions): void {
     args.push("--user-agent", options.userAgent.trim());
   }
 
+  const resolvedExtractorArgs: string[] = [];
   if (options?.extractorArgs && options.extractorArgs.length > 0) {
     for (const extArg of options.extractorArgs) {
-      if (extArg.trim()) {
-        args.push("--extractor-args", extArg.trim());
+      const cleaned = extArg.trim();
+      if (cleaned) {
+        resolvedExtractorArgs.push(cleaned);
       }
     }
+  }
+
+  // Merge bgutil PO Token provider extractor-args for YouTube without overwriting other extractor args
+  const potUrl =
+    options?.platform === "youtube"
+      ? normalizePotProviderUrl(options.ytPotProviderUrl)
+      : undefined;
+  if (potUrl) {
+    const hasExplicitPotArg = resolvedExtractorArgs.some((arg) =>
+      arg.toLowerCase().startsWith("youtubepot-bgutilhttp:")
+    );
+    if (!hasExplicitPotArg) {
+      resolvedExtractorArgs.push(`youtubepot-bgutilhttp:base_url=${potUrl}`);
+    }
+  }
+
+  for (const extArg of resolvedExtractorArgs) {
+    args.push("--extractor-args", extArg);
   }
 
   const cookiesPath = options?.cookiesFilePath?.trim();
@@ -142,6 +176,7 @@ export function buildYtDlpThumbnailArgs(params: {
   outputTemplate: string;
   platform?: Platform;
   impersonate?: string;
+  ytPotProviderUrl?: string;
   cookiesFilePath?: string;
   cookiesFileExists?: (filePath: string) => boolean;
 }): string[] {

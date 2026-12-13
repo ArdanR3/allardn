@@ -13,7 +13,9 @@ export interface ApiConfig {
   jobTimeoutSeconds: number;
   cookiesFilePath?: string;
   cookiesDir?: string;
+  cookiesTempDir: string;
   previewTempDir: string;
+  ytPotProviderUrl?: string;
   ytDlpBin: string;
   galleryDlBin: string;
   ffmpegBin: string;
@@ -25,6 +27,23 @@ function parsePositiveInt(raw: string | undefined, fallback: number, min: number
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, parsed));
+}
+
+function parseOptionalHttpUrl(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return undefined;
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      return undefined;
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
 }
 
 export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
@@ -44,9 +63,15 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ? path.resolve(env.COOKIES_DIR.trim())
     : undefined;
 
+  const cookiesTempDir = env.COOKIES_TEMP_DIR?.trim()
+    ? path.resolve(env.COOKIES_TEMP_DIR.trim())
+    : path.join(os.tmpdir(), "allardn-cookies");
+
   const previewTempDir = env.PREVIEW_TEMP_DIR?.trim()
     ? path.resolve(env.PREVIEW_TEMP_DIR.trim())
     : path.join(os.tmpdir(), "allardn-preview");
+
+  const ytPotProviderUrl = parseOptionalHttpUrl(env.YT_POT_PROVIDER_URL);
 
   return {
     host: env.API_HOST?.trim() || "0.0.0.0",
@@ -60,7 +85,9 @@ export function loadApiConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     jobTimeoutSeconds: parsePositiveInt(env.JOB_TIMEOUT_SECONDS, 900, 15, 7200),
     cookiesFilePath,
     cookiesDir,
+    cookiesTempDir,
     previewTempDir,
+    ytPotProviderUrl,
     ytDlpBin: env.YTDLP_BIN?.trim() || "yt-dlp",
     galleryDlBin: env.GALLERY_DL_BIN?.trim() || "gallery-dl",
     ffmpegBin: env.FFMPEG_BIN?.trim() || "ffmpeg",

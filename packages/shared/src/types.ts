@@ -162,6 +162,7 @@ export const HealthResponseSchema = z.object({
     queuedCount: z.number().int().nonnegative(),
     maxConcurrent: z.number().int().positive(),
   }),
+  potProviderConfigured: z.boolean().optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 

@@ -1,10 +1,22 @@
 services:
+  bgutil-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    container_name: allardn-bgutil-provider
+    restart: unless-stopped
+    init: true
+    # Internal Docker network only — never publish port 4416 to host (unauthenticated service)
+    expose:
+      - "4416"
+    mem_limit: 256m
+
   api:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
     container_name: allardn-api
     restart: unless-stopped
+    depends_on:
+      - bgutil-provider
     ports:
       - "4000:4000"
     environment:
@@ -20,15 +32,17 @@ services:
       FILE_TTL_MINUTES: ${FILE_TTL_MINUTES:-60}
       JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-900}
       COOKIES_DIR: /app/cookies
+      COOKIES_TEMP_DIR: /tmp/allardn-cookies
       PREVIEW_TEMP_DIR: /tmp/allardn-preview
+      YT_POT_PROVIDER_URL: ${YT_POT_PROVIDER_URL:-http://bgutil-provider:4416}
       # Optional legacy single-file fallback (for YouTube/IG/X/FB; never sent to TikTok):
       # COOKIES_FILE_PATH: /app/cookies.txt
     volumes:
       # Named Docker volumes keep temporary media & history.json outside Google Drive sync folders
       - allardn_downloads:/app/downloads
       - allardn_data:/app/data
-      # Optional per-platform Netscape cookies directory (e.g. ./cookies/youtube.txt, ./cookies/tiktok.txt):
-      # - ./cookies:/app/cookies
+      # Optional read-only per-platform Netscape cookies directory (temp-copied per process so :ro is safe):
+      # - ./cookies:/app/cookies:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4000/api/health"]
       interval: 15s

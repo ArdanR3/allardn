@@ -31,10 +31,15 @@ RUN apt-get update \
     curl \
   && python3 -m venv /opt/media-venv \
   && /opt/media-venv/bin/pip install --no-cache-dir --upgrade pip \
-  && /opt/media-venv/bin/pip install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]" gallery-dl \
+  && /opt/media-venv/bin/pip install --no-cache-dir --upgrade \
+    "yt-dlp[default,curl-cffi]" \
+    "bgutil-ytdlp-pot-provider==2.0.2" \
+    gallery-dl \
   && ln -sf /opt/media-venv/bin/yt-dlp /usr/local/bin/yt-dlp \
   && ln -sf /opt/media-venv/bin/gallery-dl /usr/local/bin/gallery-dl \
   && /usr/local/bin/yt-dlp --list-impersonate-targets | grep -qi chrome \
+  && /opt/media-venv/bin/python -c "import importlib.metadata as m; v = m.version('bgutil-ytdlp-pot-provider'); assert v == '2.0.2', v; import yt_dlp.plugins as p; p.load_all_plugins(); print('bgutil-ytdlp-pot-provider verified:', v)" \
+  && /usr/local/bin/yt-dlp --verbose --version >/dev/null \
   && printf '%s\n' '--js-runtimes node' '--remote-components ejs:github' > /etc/yt-dlp.conf \
   && chmod 644 /etc/yt-dlp.conf \
   && apt-get purge -y --auto-remove build-essential python3-dev libffi-dev \
@@ -42,8 +47,9 @@ RUN apt-get update \
 
 RUN groupadd --system appuser \
   && useradd --system --gid appuser --create-home appuser \
-  && mkdir -p /app/downloads /app/data /app/cookies /tmp/allardn-preview \
-  && chown -R appuser:appuser /app /tmp/allardn-preview
+  && mkdir -p /app/downloads /app/data /app/cookies /tmp/allardn-preview /tmp/allardn-cookies \
+  && chmod 700 /tmp/allardn-cookies \
+  && chown -R appuser:appuser /app /tmp/allardn-preview /tmp/allardn-cookies
 
 COPY --from=builder --chown=appuser:appuser /app/package.json ./package.json
 COPY --from=builder --chown=appuser:appuser /app/node_modules ./node_modules
@@ -60,6 +66,7 @@ ENV NODE_ENV=production \
     DOWNLOADS_DIR=/app/downloads \
     DATA_DIR=/app/data \
     COOKIES_DIR=/app/cookies \
+    COOKIES_TEMP_DIR=/tmp/allardn-cookies \
     PREVIEW_TEMP_DIR=/tmp/allardn-preview
 
 EXPOSE 4000

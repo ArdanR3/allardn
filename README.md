@@ -24,8 +24,11 @@ flowchart LR
   API --> Preview["Anti-SSRF Preview Proxy (TTL 15m, Range 206 + Images)"]
   API --> Queue["Bounded Job Queue (Max 2 Concurrent, TTL 60m)"]
   Queue --> History["Atomic history.json (Docker Volume / OS Temp)"]
-  Queue --> YtDlp["yt-dlp (Video, Audio, Cover HD)"]
+  Queue --> YtDlp["yt-dlp + curl-cffi (Video, Audio, Cover HD)"]
   Queue --> GalleryDl["gallery-dl (Photo & Carousel, Max 30/job)"]
+  YtDlp --> BgUtil["bgutil-ytdlp-pot-provider 2.0.2 (Internal :4416)"]
+  YtDlp -.-> TempCookies["Read-Only Cookies -> Per-Process Temp Copy (0600)"]
+  GalleryDl -.-> TempCookies
   YtDlp --> FFmpeg["FFmpeg + fflate ZIP Packager"]
   GalleryDl --> FFmpeg
   FFmpeg --> Files["Isolated Downloads Storage"]
@@ -40,7 +43,7 @@ allardn/
 ├── apps/api/              # Fastify REST + SSE + Anti-SSRF Preview Proxy (Range 206 & Images), yt-dlp + gallery-dl + FFmpeg
 ├── apps/web/              # Next.js 15 Broadcast Editorial UI (Light/Obsidian switch, Crimson Rail, Diagonal Wipe, Showcase & Lightbox)
 ├── tests/
-│   ├── unit/              # 37 unit test Vitest (validator, yt-dlp/gallery-dl, preview token/proxy Range 206, ZIP, CORS/URL, queue, API)
+│   ├── unit/              # 54 unit test Vitest (validator, temp-copy cookies, PO Token args, yt-dlp/gallery-dl, preview proxy, ZIP, CORS/URL, queue, API)
 │   └── e2e/               # 4 suite E2E deterministik Playwright (theme switch, showcase player, full video/lightbox preview, MP4/MP3/ZIP SSE)
 ├── docs/screenshots/      # Tangkapan layar verifikasi desktop & mobile
 ├── docker-compose.yml     # Orkestrasi produksi dengan named volumes & healthcheck
@@ -77,7 +80,7 @@ npm run docker:down
 
 Setelah container sehat, buka:
 - **Studio UI:** `http://localhost:3000`
-- **API Health Diagnostics (`yt-dlp`, `gallery-dl`, `FFmpeg`):** `http://localhost:4000/api/health`
+- **API Health Diagnostics (`yt-dlp`, `gallery-dl`, `FFmpeg`, & `potProviderConfigured`):** `http://localhost:4000/api/health`
 
 > **Kenapa pakai Named Volumes?** `docker-compose.yml` menyimpan media sementara dan `history.json` di Docker named volumes (`allardn_downloads` & `allardn_data`) agar file video, foto, atau arsip `.zip` tidak membebani sinkronisasi cloud lokal seperti Google Drive atau OneDrive.
 
@@ -107,7 +110,9 @@ Setelah container sehat, buka:
 - **Anti-Command Injection:** Seluruh eksekusi `yt-dlp`, `gallery-dl`, dan `FFmpeg` dijalankan via `child_process.spawn(..., { shell: false })` dengan flag aman (`--no-playlist`, `--no-exec`, `--restrict-filenames`, `--range 1-30`) serta pemisah `--` tepat sebelum URL target.
 - **Smart Inspect Fallback & Auto-Packaging Foto/Carousel:** Saat URL berupa postingan foto atau carousel (misal TikTok `/photo/` atau post foto IG/X/FB), inspeksi otomatis beralih ke `gallery-dl --dump-json`. Hasil 1 foto dikirim langsung sebagai gambar (`.webp`/`.jpg`/`.png`), sedangkan carousel (>1 foto, batas `MAX_PHOTOS_PER_JOB=30`) otomatis dikemas ke 1 arsip `.zip` lintas-OS menggunakan `fflate`.
 - **Anti-SSRF Full Streaming, Thumbnail & On-Demand Mux Preview Proxy (`/api/preview/*`):** Token ephemeral 15 menit menyimpan target stream/gambar/thumbnail tervalidasi di memori tanpa menerima URL mentah dari client. Mendukung penerusan header `Range` (`206 Partial Content`), proxy thumbnail (`/api/preview/image/:token/thumb`) dengan fallback platform otomatis, serta on-demand DASH/HLS MP4 `faststart` muxer untuk Instagram Reels & YouTube (<=10 menit) dengan single-flight lock dan auto-cleanup 15 menit.
-- **Per-Platform Cookie Isolation & TikTok Impersonation:** Mendukung direktori `COOKIES_DIR` (`cookies/youtube.txt`, `cookies/tiktok.txt`, dll.) agar cookie YouTube tidak pernah bocor ke TikTok, normalisasi otomatis YouTube Shorts ke `/watch?v=`, serta `yt-dlp[default,curl-cffi]` (`--impersonate chrome`) dan prioritas codec H.264 (`avc1`) di Docker.
+- **Per-Platform Cookie Isolation & Read-Only Temp-Copy Guard:** Mendukung direktori `COOKIES_DIR` (`cookies/youtube.txt`, `cookies/tiktok.txt`, dll.) agar cookie YouTube tidak pernah bocor ke TikTok. Sebelum setiap proses `yt-dlp` atau `gallery-dl` dijalankan, file cookie sumber disalin ke file temporer terisolasi (`/tmp/allardn-cookies/<uuid>.txt`, mode `0600`) dan selalu dihapus di blok `finally` (ditambah *startup sweep* saat server menyala). File cookie asli tidak pernah rusak/ditimpa oleh worker paralel, sehingga Docker mount `./cookies:/app/cookies:ro` berjalan aman secara *read-only*.
+- **YouTube PO Token Sidecar (`bgutil-ytdlp-pot-provider:2.0.2`):** Docker Compose menyertakan sidecar internal `bgutil-provider` (`brainicism/bgutil-ytdlp-pot-provider:2.0.2`, `init: true`, `mem_limit: 256m`, hanya `expose: ["4416"]` tanpa publikasi port ke host) yang dipasangkan dengan plugin `bgutil-ytdlp-pot-provider==2.0.2` di container API. Saat `YT_POT_PROVIDER_URL` dikonfigurasi, argumen `--extractor-args youtubepot-bgutilhttp:base_url=...` otomatis digabungkan khusus untuk YouTube tanpa menimpa extractor args lain, sambil tetap memakai `/etc/yt-dlp.conf` (`--js-runtimes node` & `--remote-components ejs:github`). Status aktif dilaporkan melalui boolean `potProviderConfigured` pada `GET /api/health` tanpa mengekspos URL internal.
+- **TikTok Impersonation & Shorts Normalization:** Normalisasi otomatis YouTube Shorts ke `/watch?v=`, dukungan `yt-dlp[default,curl-cffi]` (`--impersonate chrome`) untuk TikTok, serta prioritas codec H.264 (`avc1`) di Docker.
 - **Broadcast Editorial Motion UI (v3):** Tema default **Editorial Light** dengan tombol switch **Obsidian Dark** (`localStorage`), Permanent Crimson Left Rail, Crimson Overlay Drawer, Diagonal Vector Wipe (`prefers-reduced-motion` compliant), 5-Platform Tilted Showcase Carousel, Interactive Hover-Preview Queue Table, dan Bottom DAW Status Bar.
 - **Path Traversal Guard:** Pengiriman file (`GET /api/jobs/:id/file`) memvalidasi resolusi jalur ketat di dalam `DOWNLOADS_DIR`, memblokir `../`, pemisah subdirektori, dan null byte, serta mengirim `Content-Disposition: attachment` yang tersanitasi dan `X-Content-Type-Options: nosniff`.
 - **Bounded Queue & Auto-Cleanup TTL:** Membatasi konkurensi (`MAX_CONCURRENT_JOBS=2`), batas durasi maksimal (`MAX_DURATION_SECONDS=3600`), pembatalan proses aktif beserta penghapusan folder/file parsial, penyimpanan atomik `history.json`, dan pembersihan otomatis file kedaluwarsa setelah 60 menit (`FILE_TTL_MINUTES=60`).
@@ -119,17 +124,15 @@ Setelah container sehat, buka:
 
 AllArdn siap dijalankan 24/7 di VPS Linux (seperti Azure VM `Standard_B1s`) di balik jaringan privat **Tailscale** tanpa membuka port aplikasi ke internet publik:
 
-1. Clone repositori di server lalu buat file lokal `docker-compose.override.yml` (otomatis diabaikan oleh `.gitignore` dan `.dockerignore`) bila ingin mengaktifkan `cookies.txt`:
+1. Clone repositori di server lalu buat file lokal `docker-compose.override.yml` (otomatis diabaikan oleh `.gitignore` dan `.dockerignore`) bila ingin memasang cookie per-platform secara **read-only (`:ro`)**:
    ```yaml
    services:
      api:
-       environment:
-         COOKIES_FILE_PATH: /app/cookies.txt
        volumes:
-         - ./cookies.txt:/app/cookies.txt
+         - ./cookies:/app/cookies:ro
    ```
-   *(Hindari suffix `:ro` pada mount `cookies.txt` agar `yt-dlp` dapat menyegarkan token sesi tanpa terkena galat `Read-only file system`.)*
-2. Jalankan stack produksi:
+   *(Suffix `:ro` aman dan direkomendasikan karena AllArdn otomatis menyalin file cookie sumber ke file temporer terisolasi `/tmp/allardn-cookies/<uuid>.txt` bermode `0600` per proses dan langsung menghapusnya di `finally`, sehingga file asli tidak pernah diubah atau korup oleh worker paralel.)*
+2. Jalankan stack produksi (otomatis menyalakan sidecar internal `bgutil-provider:2.0.2`, `api`, dan `web`):
    ```bash
    docker compose up --build -d
    ```
@@ -139,23 +142,26 @@ AllArdn siap dijalankan 24/7 di VPS Linux (seperti Azure VM `Standard_B1s`) di b
    ```
    - Frontend otomatis mendeteksi host browser pada port `4000` (`NEXT_PUBLIC_API_URL` default kosong).
    - Backend otomatis mengizinkan CORS & SSE dari rentang IP Tailscale (`100.64.0.0/10`) serta LAN privat (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) pada port `3000`.
-   - Image API sudah menanam `/etc/yt-dlp.conf` (`--js-runtimes node` dan `--remote-components ejs:github`) sehingga `yt-dlp` langsung memakai Node.js 22 di dalam container untuk memecahkan *challenge* YouTube tanpa konfigurasi tambahan.
+   - Image API menanam `/etc/yt-dlp.conf` (`--js-runtimes node` dan `--remote-components ejs:github`) serta plugin `bgutil-ytdlp-pot-provider==2.0.2` yang terhubung ke sidecar internal `http://bgutil-provider:4416` (port `4416` tidak pernah dipublikasikan ke host) untuk menghasilkan PO Token YouTube otomatis.
 
 ---
 
-## Panduan Opsional: `cookies.txt` & Pembaruan Ekstraktor
+## Panduan Opsional: Cookie Read-Only, PO Token Sidecar & Pembaruan Ekstraktor
 
 ### Mengunduh Konten Privat / Carousel / Berbatas Usia (Opsional)
-Beberapa konten (seperti Instagram Reels/Carousel privat atau video YouTube berbatas usia) membutuhkan sesi login. Anda dapat mengekspor cookie dalam format Netscape ke file lokal `cookies.txt` (diabaikan otomatis oleh `.gitignore` dan `.dockerignore`), lalu memasangnya via `docker-compose.override.yml` seperti contoh di atas dan menjalankan:
+Beberapa konten (seperti Instagram Reels/Carousel privat atau video YouTube berbatas usia) membutuhkan sesi login. Anda dapat mengekspor cookie dalam format Netscape ke direktori lokal `cookies/` per platform (`cookies/youtube.txt`, `cookies/instagram.txt`, `cookies/tiktok.txt` — seluruhnya diabaikan otomatis oleh `.gitignore` dan `.dockerignore`), lalu memasangnya secara **read-only (`:ro`)** via `docker-compose.override.yml` seperti contoh di atas dan menjalankan:
 
 ```bash
 docker compose up -d api
 ```
 
-Flag `--cookies` hanya diteruskan ke `yt-dlp` atau `gallery-dl` jika `COOKIES_FILE_PATH` diset dan file benar-benar ada di disk.
+Flag `--cookies` hanya diteruskan ke `yt-dlp` atau `gallery-dl` bila file cookie platform tersedia dan terbaca, selalu melalui salinan temporer terisolasi (`COOKIES_TEMP_DIR`, default `/tmp/allardn-cookies`). Jika file tidak ada atau tidak terbaca, proses tetap berjalan aman tanpa cookie.
+
+### Verifikasi Sidecar PO Token (`bgutil-ytdlp-pot-provider:2.0.2`)
+Docker Compose menyertakan service internal `bgutil-provider` (`brainicism/bgutil-ytdlp-pot-provider:2.0.2`) yang dibatasi `mem_limit: 256m` dan hanya diekspos di jaringan internal Docker (`expose: ["4416"]`, tanpa `ports`). Pastikan `GET /api/health` mengembalikan `"potProviderConfigured": true`. Saat memutakhirkan versi sidecar di masa mendatang, pastikan versi tag image di `docker-compose.yml` dan versi pip `bgutil-ytdlp-pot-provider==...` di `apps/api/Dockerfile` selalu sama persis.
 
 ### Memperbarui `yt-dlp` & `gallery-dl` ke Rilis Terbaru
-`apps/api/Dockerfile` mengunduh biner resmi terbaru `yt-dlp` dari rilis GitHub serta memasang `gallery-dl` terbaru dalam venv Python terisolasi. Untuk memperbarui keduanya kapan saja:
+`apps/api/Dockerfile` memasang `yt-dlp[default,curl-cffi]`, `bgutil-ytdlp-pot-provider==2.0.2`, dan `gallery-dl` di dalam venv Python terisolasi (`/opt/media-venv`). Untuk memperbarui image API kapan saja:
 
 ```bash
 docker compose build --no-cache api && docker compose up -d api
@@ -167,7 +173,7 @@ docker compose build --no-cache api && docker compose up -d api
 
 ```text
 npm run typecheck   # TypeScript strict di packages/shared, apps/api, apps/web
-npm test            # 45 unit test Vitest (URL validator, cookies isolation, Shorts, TikTok H.264, X MP4, on-demand muxer, Range 206, queue, API)
+npm test            # 54 unit test Vitest (URL validator, temp-copy cookies, PO Token args, Shorts, TikTok H.264, X MP4, on-demand muxer, Range 206, queue, API)
 npm run build       # Build shared, Fastify API, dan Next.js 15 standalone
 npm run test:e2e    # 4 suite E2E deterministik Playwright (theme switch, showcase, video/lightbox/thumb proxy, MP4/MP3/ZIP SSE, 0 console error)
 ```

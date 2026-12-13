@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
+import { cleanupStaleTempCookies } from "./media/cookiesResolver.js";
 import { OnDemandPreviewMuxer } from "./media/previewMuxer.js";
 import { PreviewTokenStore } from "./media/previewStore.js";
 import { YtDlpMediaEngine } from "./media/ytDlpRunner.js";
@@ -8,9 +9,15 @@ import { JobQueueManager } from "./queue/jobQueue.js";
 
 async function main(): Promise<void> {
   const config = loadApiConfig();
+
+  // Sweep any leftover temp cookie files from a prior sudden crash
+  await cleanupStaleTempCookies(config.cookiesTempDir);
+
   const previewMuxer = new OnDemandPreviewMuxer({
     previewTempDir: config.previewTempDir,
+    cookiesTempDir: config.cookiesTempDir,
     ytDlpBin: config.ytDlpBin,
+    ytPotProviderUrl: config.ytPotProviderUrl,
     ttlMs: 15 * 60 * 1000,
   });
   previewMuxer.startCleanupTimer();
@@ -31,6 +38,8 @@ async function main(): Promise<void> {
     maxPhotosPerJob: config.maxPhotosPerJob,
     cookiesFilePath: config.cookiesFilePath,
     cookiesDir: config.cookiesDir,
+    cookiesTempDir: config.cookiesTempDir,
+    ytPotProviderUrl: config.ytPotProviderUrl,
     previewStore,
   });
 
@@ -63,6 +72,7 @@ async function main(): Promise<void> {
     previewMuxer.stopCleanupTimer();
     previewStore.clear();
     await queue.shutdown();
+    await cleanupStaleTempCookies(config.cookiesTempDir);
     await app.close();
     process.exit(0);
   };
@@ -72,7 +82,7 @@ async function main(): Promise<void> {
 
   await app.listen({ host: config.host, port: config.port });
   app.log.info(
-    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir}, preview=${config.previewTempDir})`
+    `AllArdn API listening on http://${config.host}:${config.port} (downloads=${config.downloadsDir}, data=${config.dataDir}, preview=${config.previewTempDir}, potProvider=${Boolean(config.ytPotProviderUrl)})`
   );
 }
 

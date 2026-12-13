@@ -3,13 +3,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Platform } from "@allardn/shared";
+import { withTempCookieFile } from "./cookiesResolver.js";
 import { isValidPreviewTokenFormat } from "./previewStore.js";
+import { normalizePotProviderUrl } from "./ytDlpArgs.js";
 
 export interface PreviewMuxSource {
   url: string;
   platform: Platform;
   durationSeconds: number | null;
   cookiesFilePath?: string;
+  ytPotProviderUrl?: string;
 }
 
 export type PreviewMuxExecutor = (params: {
@@ -20,7 +23,9 @@ export type PreviewMuxExecutor = (params: {
 
 export interface OnDemandPreviewMuxerOptions {
   previewTempDir?: string;
+  cookiesTempDir?: string;
   ytDlpBin?: string;
+  ytPotProviderUrl?: string;
   maxDurationSeconds?: number;
   muxTimeoutMs?: number;
   ttlMs?: number;
@@ -35,6 +40,7 @@ export function buildPreviewMuxArgs(params: {
   platform: Platform;
   outputFilePath: string;
   cookiesFilePath?: string;
+  ytPotProviderUrl?: string;
 }): string[] {
   const args: string[] = [
     "--no-playlist",
@@ -62,6 +68,13 @@ export function buildPreviewMuxArgs(params: {
     args.push("--impersonate", "chrome");
   }
 
+  if (params.platform === "youtube") {
+    const potUrl = normalizePotProviderUrl(params.ytPotProviderUrl);
+    if (potUrl) {
+      args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${potUrl}`);
+    }
+  }
+
   if (params.cookiesFilePath?.trim()) {
     args.push("--cookies", params.cookiesFilePath.trim());
   }
@@ -72,7 +85,9 @@ export function buildPreviewMuxArgs(params: {
 
 export class OnDemandPreviewMuxer {
   private readonly previewTempDir: string;
+  private readonly cookiesTempDir?: string;
   private readonly ytDlpBin: string;
+  private readonly ytPotProviderUrl?: string;
   private readonly maxDurationSeconds: number;
   private readonly muxTimeoutMs: number;
   private readonly ttlMs: number;
@@ -85,7 +100,9 @@ export class OnDemandPreviewMuxer {
     this.previewTempDir = path.resolve(
       options?.previewTempDir?.trim() || path.join(os.tmpdir(), "allardn-preview")
     );
+    this.cookiesTempDir = options?.cookiesTempDir;
     this.ytDlpBin = options?.ytDlpBin?.trim() || "yt-dlp";
+    this.ytPotProviderUrl = normalizePotProviderUrl(options?.ytPotProviderUrl);
     this.maxDurationSeconds =
       options?.maxDurationSeconds ?? MAX_ON_DEMAND_PREVIEW_DURATION_SECONDS;
     this.muxTimeoutMs = options?.muxTimeoutMs ?? 75_000;
@@ -232,47 +249,55 @@ export class OnDemandPreviewMuxer {
     source: PreviewMuxSource;
     outputFilePath: string;
   }): Promise<void> {
-    const args = buildPreviewMuxArgs({
-      url: params.source.url,
-      platform: params.source.platform,
-      outputFilePath: params.outputFilePath,
-      cookiesFilePath: params.source.cookiesFilePath,
-    });
+    const potUrl = params.source.ytPotProviderUrl ?? this.ytPotProviderUrl;
+    return withTempCookieFile(
+      params.source.cookiesFilePath,
+      async (tempCookiePath) => {
+        const args = buildPreviewMuxArgs({
+          url: params.source.url,
+          platform: params.source.platform,
+          outputFilePath: params.outputFilePath,
+          cookiesFilePath: tempCookiePath,
+          ytPotProviderUrl: potUrl,
+        });
 
-    return new Promise<void>((resolve, reject) => {
-      let stderr = "";
-      let settled = false;
+        await new Promise<void>((resolve, reject) => {
+          let stderr = "";
+          let settled = false;
 
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        fn();
-      };
+          const finish = (fn: () => void) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            fn();
+          };
 
-      const child = spawn(this.ytDlpBin, args, { shell: false, windowsHide: true });
+          const child = spawn(this.ytDlpBin, args, { shell: false, windowsHide: true });
 
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        finish(() => reject(new Error("Pembuatan preview MP4 melebihi batas waktu.")));
-      }, this.muxTimeoutMs);
+          const timer = setTimeout(() => {
+            child.kill("SIGKILL");
+            finish(() => reject(new Error("Pembuatan preview MP4 melebihi batas waktu.")));
+          }, this.muxTimeoutMs);
 
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8");
-      });
+          child.stderr?.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
 
-      child.on("error", (err) => {
-        finish(() => reject(new Error(`Gagal menjalankan yt-dlp muxer: ${err.message}`)));
-      });
+          child.on("error", (err) => {
+            finish(() => reject(new Error(`Gagal menjalankan yt-dlp muxer: ${err.message}`)));
+          });
 
-      child.on("close", (code) => {
-        if (code === 0) {
-          finish(() => resolve());
-        } else {
-          const reason = stderr.trim().split(/\r?\n/).pop() || `exit code ${code ?? "unknown"}`;
-          finish(() => reject(new Error(`Muxing preview gagal: ${reason}`)));
-        }
-      });
-    });
+          child.on("close", (code) => {
+            if (code === 0) {
+              finish(() => resolve());
+            } else {
+              const reason = stderr.trim().split(/\r?\n/).pop() || `exit code ${code ?? "unknown"}`;
+              finish(() => reject(new Error(`Muxing preview gagal: ${reason}`)));
+            }
+          });
+        });
+      },
+      { tempDir: this.cookiesTempDir }
+    );
   }
 }
