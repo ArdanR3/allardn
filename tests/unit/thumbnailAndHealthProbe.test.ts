@@ -14,6 +14,7 @@ import { loadApiConfig } from "../../apps/api/src/config.js";
 import {
   DEFAULT_BINARY_CACHE_TTL_MS,
   DEFAULT_BINARY_PROBE_TIMEOUT_MS,
+  DEFAULT_INSPECT_TIMEOUT_MS,
   YtDlpMediaEngine,
 } from "../../apps/api/src/media/ytDlpRunner.js";
 import { JobQueueManager } from "../../apps/api/src/queue/jobQueue.js";
@@ -174,6 +175,7 @@ describe("Binary health probe timeout (>=12s), 5m TTL cache, stale-while-revalid
   });
 
   it("uses >=12s default timeout, caches successful probes for 5 minutes, keeps stale version on busy timeout, and honors ?refresh=1", async () => {
+    expect(DEFAULT_INSPECT_TIMEOUT_MS).toBeGreaterThanOrEqual(45_000);
     expect(DEFAULT_BINARY_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(12_000);
     expect(DEFAULT_BINARY_CACHE_TTL_MS).toBe(5 * 60 * 1000);
 

@@ -139,6 +139,7 @@ export interface RawYtDlpMetadata {
   formats?: unknown;
 }
 
+export const DEFAULT_INSPECT_TIMEOUT_MS = 45_000;
 export const DEFAULT_BINARY_PROBE_TIMEOUT_MS = 15_000;
 export const DEFAULT_BINARY_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -445,7 +446,7 @@ export class YtDlpMediaEngine implements MediaEngine {
     this.cookiesTempDir = options.cookiesTempDir;
     this.ytPotProviderUrl = options.ytPotProviderUrl;
     this.youtubeProxyUrl = options.youtubeProxyUrl;
-    this.inspectTimeoutMs = options.inspectTimeoutMs ?? 30_000;
+    this.inspectTimeoutMs = options.inspectTimeoutMs ?? DEFAULT_INSPECT_TIMEOUT_MS;
     this.inspectCacheTtlMs = options.inspectCacheTtlMs ?? 120_000;
     this.binaryCheckTimeoutMs = Math.max(
       100,
